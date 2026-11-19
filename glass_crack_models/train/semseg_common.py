@@ -91,7 +91,34 @@ def dice_loss(logits, target, eps=1.0):
     return (1 - (2 * inter + eps) / (p.sum((1, 2, 3)) + target.sum((1, 2, 3)) + eps)).mean()
 
 
-def make_loss(name: str, pos_weight: float | None = None):
+def _soft_erode(x):
+    return torch.min(-F.max_pool2d(-x, (3, 1), 1, (1, 0)), -F.max_pool2d(-x, (1, 3), 1, (0, 1)))
+
+
+def _soft_open(x):
+    return F.max_pool2d(_soft_erode(x), 3, 1, 1)
+
+
+def soft_skeleton(x, iters: int = 3):
+    """Differentiable skeleton of a [0, 1] map by iterated soft erosion/opening (clDice, Shit et al. CVPR 2021)."""
+    skel = F.relu(x - _soft_open(x))
+    for _ in range(iters):
+        x = _soft_erode(x)
+        delta = F.relu(x - _soft_open(x))
+        skel = skel + F.relu(delta - skel * delta)
+    return skel
+
+
+def cldice_loss(logits, target, iters: int = 3, eps=1.0):
+    """1 - clDice: penalizes predicted skeleton outside the target and target skeleton the prediction misses."""
+    p = torch.sigmoid(logits)
+    sp, st = soft_skeleton(p, iters), soft_skeleton(target, iters)
+    tprec = ((sp * target).sum((1, 2, 3)) + eps) / (sp.sum((1, 2, 3)) + eps)
+    tsens = ((st * p).sum((1, 2, 3)) + eps) / (st.sum((1, 2, 3)) + eps)
+    return (1 - 2 * tprec * tsens / (tprec + tsens)).mean()
+
+
+def make_loss(name: str, pos_weight: float | None = None, cldice_weight: float = 0.5):
     pw = torch.tensor([pos_weight]) if pos_weight else None
 
     def bce(logits, target):
@@ -99,4 +126,6 @@ def make_loss(name: str, pos_weight: float | None = None):
 
     if name == "bce_dice":
         return lambda l, t: bce(l, t) + dice_loss(l, t)
+    if name == "bce_dice_cldice":  # E3c (plan V5, 3.1)
+        return lambda l, t: bce(l, t) + dice_loss(l, t) + cldice_weight * cldice_loss(l, t)
     raise ValueError(name)

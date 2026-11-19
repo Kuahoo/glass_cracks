@@ -1,98 +1,46 @@
-# What to do next (plan v4)
+# What to do next (plan V5)
 
-Status: Phase 1 done. NCUGD dropped. **M1, E4 (3 seeds), E4b (3 seeds), E5pre, E6pre** trained/scored on TIDE. Track C (RF-DETR) scaffold is on branch `models`. Drive work from `notebooks/tide_v4.ipynb`.
+Plan: `docs/model_plan_V5.md`. Drive TIDE work from **`notebooks/tide_v5.ipynb`** (branch `v5`). E7 (RF-DETR-Seg Large) is the primary model; YOLO is frozen at E1/E5; Track B gets one clDice attempt (E3c, fallback E3d) and is then frozen.
 
-Do **not** block on labeling the ~400 undecided rows in `outputs/review/gdd2_train.csv`. That review is Phase 2 quality work. E8 only needs a later **100 crack + 100 scratch** crop audit, not clearing that queue.
+## Headline numbers (merged test, threshold-free, 3 seeds)
 
----
+| Exp | Recall @ P≥0.85 | Recall @ P≥0.90 | PR area | AGDD `images/` crack recall |
+|---|---|---|---|---|
+| E1 | 0.825 ± 0.010 | 0.544 ± 0.114 | 0.828 ± 0.002 | 0.287 ± 0.072 |
+| E5 | 0.845 ± 0.009 | 0.683 ± 0.132 | 0.837 ± 0.013 | 0.368 ± 0.174 |
+| **E7** | **0.860 ± 0.012** | **0.831 ± 0.024** | **0.877 ± 0.019** | **0.598 ± 0.080** |
+| E3 | 0.000 (best precision 0.58–0.68) | 0.000 | 0.422 ± 0.034 | 0.299 ± 0.459 |
 
-## Headline numbers (threshold-free, merged test)
+**Gate for every V5 change:** mean gain > 1 SD of the reference on recall @ P≥0.85, and AGDD crack recall not lower by > 1 SD.
 
-| Exp | Seeds | Recall @ P≥0.85 | vs E1 gate |
+## 0. Laptop
+
+1. Push branch `v5` (and merge `models` → `main` when reviewed) so TIDE can pull it.
+2. If TIDE's extras lack `curtainwall_test/` and `broken_pane/` (notebook §0 says), upload the current `data/extras.zip` to `~/glass_crack/`.
+
+## 1. TIDE, in notebook order
+
+| § | Step | What | GPU |
 |---|---|---|---|
-| **E1** | 3 | **0.825 ± 0.010** | baseline |
-| R2_1024 (M1) | 1 | **0.847** | resolution win on glass |
-| E4 | 3 | 0.549 ± 0.278 | **fail** |
-| E4b | 3 | 0.259 ± 0.075 | **fail** (lower FP/100) |
-| E3 | 2 (s0,s2) | 0.000 @ P≥0.85* | architecture; AGDD strong |
+| 0 | — | pull `v5`, setup, check extras | — |
+| 1 | 0.2 | refresh tables (E7 now has 3 seeds) | — |
+| 2 | 2.1 | curtain-wall pane metrics on E1/E5/E7 (`--reuse-cache`) | ~0.5 h |
+| 3 | 1.1 | magnified inference on E7: `R1C`, `R2C_1024` | ~0.5 h |
+| 4a–b | 1.2 | `E9pre` (CUBIT, 8k tiles) → `E9` × 3 | ~8.5 h |
+| 4c | 3.1 | `E3c` × 3 (U-Net + clDice); `E3d` only if E3c fails | ~1 h each |
+| 4d | 1.3 | `E10pre` → `E10` × 3, only if E9 passed | ~8 h |
+| 6 | 2.2 | E8 audit: zip core → laptop sheets + verdicts → `apply_audit` → `E7_v2` re-score → `E8` × 3 | ~6.5 h |
+| 7–8 | 4.x | report tables T1–T6; `predict.py` on the final checkpoint | <1 h |
 
-\*U-Net scores are soft — frozen-thr / AGDD still informative. **E3_s1** has weights but no eval folder yet.
+`job.sh seeds <name> "0 1 2" <module> ...` runs the seeds in one background job (per-seed logs `<name>_s<seed>.log`). `job.sh` refuses to start a second GPU job while one runs (`ALLOW_PARALLEL=1` overrides).
 
----
+## 2. Laptop, in parallel (critical path for E8)
 
-## 0. Laptop (before / while opening TIDE)
-
-1. Push branch `models` when ready so TIDE can `git checkout models && git pull`.
-2. Confirm `data/extras.zip` exists (~2.8 GB) — already used for E4b/E5/E6.
-3. Primary references: `notebooks/tide_v4.ipynb`, `README.md` §9, `docs/model_plan_V4.md`, Track C plan `docs/superpowers/plans/2026-11-16-rfdetr-track-c.md`.
-
----
-
-## 1. TIDE session
-
-Spawn: **PyTorch Notebook**, 1× L40, 8 CPU, 32 GB RAM.  
-Open `notebooks/tide_v4.ipynb` under `~/glass_crack/cracked/`.
-
-### Step A — Pull + setup
-Checkout **`models`**, run setup (~2 GB). Venv gets **torch 2.5.1+cu121** + **transformers 5.14.1** + `rfdetr[train]==1.12.1` (5.19 needs torch≥2.6). Confirm `Track C imports OK`.
-
-### Step B — Finish E3_s1 eval (quick)
-```bash
-"$PY" -m glass_crack_models.eval.run_eval \
-  --checkpoint "$OUT_ROOT/runs/E3_s1/best.pth" --exp-id E3 --seed 1 \
-  --device cuda --task unet-resnet34 --compute-units "TIDE $GPU_NAME"
-```
-
-### Step C — Track C: RF-DETR-Seg Large (architecture compare)
-Requires `rfdetr[train]` in the TIDE venv. Launch with `train_rfdetr` (not `train_yolo`):
-
-```bash
-# 1-epoch smoke first (writes E7_s0_smoke)
-bash "$CODE_DIR/scripts/tide/job.sh" start E7_s0_smoke glass_crack_models.train.train_rfdetr \
-  --config e7_rfdetr_seg.yaml --seed 0 --smoke --device cuda --workers "$WORKERS" \
-  --compute-units "TIDE $GPU_NAME"
-
-# Full run
-CFG=e7_rfdetr_seg.yaml; NAME=E7; SEED=0
-MODULE=glass_crack_models.train.train_rfdetr
-bash "$CODE_DIR/scripts/tide/job.sh" start ${NAME}_s$SEED $MODULE \
-  --config $CFG --seed $SEED --device cuda --workers "$WORKERS" \
-  --compute-units "TIDE $GPU_NAME"
-```
-
-Compare when seeds exist:
-```bash
-"$PY" -m glass_crack_models.eval.compare_runs \
-  --runs E1_s0 E1_s1 E1_s2 E3_s0 E3_s1 E3_s2 E7_s0 \
-  --out "$OUT_ROOT/results/yolo_unet_rfdetr"
-```
-
-### Step D — M4 fine-tunes (optional; E4/E4b already failed YOLO stack gate)
-`E5pre_s0` and `E6pre_s0` weights exist. Fine-tune glass:
-1. `E5` from `e5_yolo_cubit_ft.yaml` (seeds 0–2) using E5pre checkpoint.
-2. `E6` (CarDD) **only if E5 helps**.
-
-### Step E — Compare
-Notebook §7 regenerates full `compare_runs`, architecture trio, and YOLO stack tables.
-
----
-
-## 2. Parallel (laptop, optional, not a gate)
-
-| Task | When |
-|---|---|
-| 100 crack + 100 scratch crop audit → E8 | Before claiming label quality fixed |
-| Finish `gdd2_train` review (~400 empty decisions) | Phase 2; never blocks TIDE |
-| Curtain-wall micro test / V1 AGDD dual-view filter | After M-series / Track C |
-
----
+Review ≥ 100 crack + 100 scratch instances from the audit sheets (notebook §6 has the commands; `scripts/label_audit_sheet.py --classes 1 3`). Put the verdicts in `docs/audit/e8_decisions.csv` (`ok`, `relabel`, `delete`, `redraw`), commit, push.
 
 ## 3. Rules of thumb
 
-- One GPU job at a time; resume by re-running the same `job.sh start …` command.
-- Keep the browser/session alive or accept that the **server** dies after 12 h with no connection (background jobs do not survive a full stop).
-- Do not train on AGDD (held-out). Do not bring NCUGD back.
-- Gate each **YOLO recipe** on beating E1 threshold-free before stacking the next change. Architecture tracks (E3/E7) are compare-only.
-- RF-DETR checkpoint preference: `checkpoint_best_total.pth` → ema → regular.
-
-Primary references: `notebooks/tide_v4.ipynb`, `README.md` §9, `docs/model_plan_V4.md`.
+- One GPU job at a time; rerun the same command to resume.
+- AGDD and the curtain-wall pane sets are external: never used for checkpoint or threshold selection. NCUGD stays out.
+- After the audit, everything on audited labels runs with `GLASS_LABELS=v2`; those rows are recorded as `<exp>_v2`, so they never mix with v1 rows.
+- RF-DETR keeps `last.ckpt` every epoch and one 570 MB archive at the end (`checkpoint_interval`).

@@ -1,0 +1,7 @@
+# E8 (plan V5, 2.2): the winning Track C recipe on the audited crack/scratch labels (glass_merged_seg_v2).
+# Point `base:` at e9_rfdetr_cubit_ft.yaml instead if E9 passed its gate. Scores are recorded as E8_v2;
+# compare with the winner re-scored under GLASS_LABELS=v2 (E7_v2 or E9_v2).
+base: e7_rfdetr_seg.yaml
+exp_id: E8
+labels: v2
+notes: "Track C recipe on audited labels"

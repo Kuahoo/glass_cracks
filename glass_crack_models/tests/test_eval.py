@@ -266,5 +266,53 @@ class ResultsCsvTests(unittest.TestCase):
         self.assertEqual(rows[1]["notes"], "rescored")
 
 
+
+class PaneTests(unittest.TestCase):
+    """Curtain-wall pane-level test (plan V5, 2.1): one 100x100 image, pane = left half."""
+    PANE = np.array([[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]])
+
+    def record(self, line_x):
+        from glass_crack_models.eval.panes import pane_record
+        score = line_mask(100, 100, (line_x, 10), (line_x, 90)).astype(np.float32)
+        return pane_record(score, [self.PANE], 0.5)
+
+    def test_line_inside_the_pane_is_a_hit(self):
+        r = self.record(20)
+        self.assertEqual((r["hits"], r["outside"], r["alarms"]), (1, 0, 0))
+
+    def test_line_outside_every_pane_counts_as_outside(self):
+        r = self.record(80)
+        self.assertEqual((r["hits"], r["outside"]), (0, 1))
+
+    def test_intact_image_with_a_prediction_is_an_alarm(self):
+        from glass_crack_models.eval.panes import pane_record, stats
+        r = pane_record(line_mask(100, 100, (50, 10), (50, 90)).astype(np.float32), [], 0.5)
+        self.assertEqual((r["intact"], r["alarms"]), (1, 1))
+        self.assertEqual(stats(r)["intact_alarm"], 1.0)
+
+    def test_labels_read_polygons_and_boxes(self):
+        import tempfile
+        from pathlib import Path
+        from glass_crack_models.eval.panes import read_panes
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "a.txt"
+            f.write_text("0 0.1 0.1 0.4 0.1 0.4 0.4\n0 0.5 0.5 0.2 0.2\n")
+            polys = read_panes(f)
+            self.assertEqual([len(q) for q in polys], [3, 4])
+            np.testing.assert_allclose(polys[1][0], [0.4, 0.4])
+            self.assertEqual(read_panes(Path(d) / "missing.txt"), [])
+
+    def test_summary_and_compare_columns(self):
+        from glass_crack_models.eval import compare_runs as C
+        from glass_crack_models.eval.panes import pane_summary
+        items = [{"name": "a", "panes": [self.PANE]}, {"name": "b", "panes": []}]
+        maps = {"a": (line_mask(100, 100, (20, 10), (20, 90)) * 255).astype(np.uint8),
+                "b": np.zeros((100, 100), np.uint8)}
+        s = pane_summary(items, maps, 0.5, n_boot=50)
+        self.assertEqual((s["pane_recall"], s["outside_fp100"], s["intact_alarm"]), (1.0, 0.0, 0.0))
+        row = C.run_metrics({"meta": {"exp_id": "E7", "seed": 0}, "panes": {"curtainwall": s}}, [0.85])
+        self.assertEqual(row["panes_curtainwall_pane_recall"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,9 @@
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from glass_crack_models.train import train_rfdetr as T
 
@@ -50,6 +52,75 @@ class BuildDatasetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaisesRegex(FileNotFoundError, "relabel_classes"):
                 T.train_images(Path(td), "balanced")
+
+
+def fake_proxy(root: Path, layout: str, n_train: int = 30) -> Path:
+    """A one-class proxy set in either Ultralytics layout; returns its data.yaml."""
+    for split, n in (("train", n_train), ("val", 4)):
+        img_dir, lbl_dir = ((root / split / "images", root / split / "labels") if layout == "split_first"
+                            else (root / "images" / split, root / "labels" / split))
+        img_dir.mkdir(parents=True)
+        lbl_dir.mkdir(parents=True)
+        for i in range(n):
+            (img_dir / f"{split}{i:02d}.jpg").write_bytes(b"img")
+            (lbl_dir / f"{split}{i:02d}.txt").write_text(f"0 0.1 0.1 0.9 0.1 0.{i % 9 + 1} 0.9\n")
+    y = root / "data.yaml"
+    sub = ("train/images", "val/images") if layout == "split_first" else ("images/train", "images/val")
+    y.write_text(f"train: {sub[0]}\nval: {sub[1]}\nnames:\n  0: crack\n")
+    return y
+
+
+class ProxyDataTests(unittest.TestCase):
+    def test_data_key_links_both_layouts_with_their_labels(self):
+        for layout in ("split_first", "images_first"):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as td:
+                y = fake_proxy(Path(td) / "proxy", layout)
+                out = T.build_dataset({"data": str(y), "dataset": "merged"}, Path(td) / "out")
+                self.assertEqual(len(list((out / "train" / "images").iterdir())), 30)
+                self.assertEqual((out / "train" / "labels" / "train03.txt").read_text(), "0 0.1 0.1 0.9 0.1 0.4 0.9\n")
+                self.assertEqual(len(list((out / "valid" / "images").iterdir())), 4)
+                self.assertIn("crack", (out / "data.yaml").read_text())
+
+    def test_subsample_is_capped_and_deterministic(self):
+        with tempfile.TemporaryDirectory() as td:
+            y = fake_proxy(Path(td) / "proxy", "split_first")
+            runs = [sorted(p.name for p in (T.build_dataset({"data": str(y), "subsample": 7}, Path(td) / f"o{i}")
+                                            / "train" / "images").iterdir()) for i in range(2)]
+            self.assertEqual(len(runs[0]), 7)
+            self.assertEqual(runs[0], runs[1])
+
+
+class MainTests(unittest.TestCase):
+    """main() with RF-DETR and run_eval mocked: config keys reach the right calls."""
+
+    def run_main(self, cfg: dict, td: str):
+        y = fake_proxy(Path(td) / "proxy", "split_first")
+        cfg_path = Path(td) / "cfg.yaml"
+        cfg_path.write_text(json.dumps({"exp_id": "X", "track": "C", "variant": "nano", "data": str(y), "epochs": 3, **cfg}))
+        model_cls = MagicMock()
+
+        def fake_train(**kw):
+            Path(kw["output_dir"], "checkpoint_best_total.pth").write_bytes(b"ck")
+        model_cls.return_value.train.side_effect = fake_train
+        with patch.dict(os.environ, {"OUT_ROOT": str(Path(td) / "out")}), \
+                patch.object(T, "variant_class", return_value=model_cls), \
+                patch("glass_crack_models.eval.run_eval.main") as ev:
+            T.main(["--config", str(cfg_path)])
+        return model_cls, ev
+
+    def test_pretrain_weights_reach_the_model_and_eval_false_skips_scoring(self):
+        with tempfile.TemporaryDirectory() as td:
+            model_cls, ev = self.run_main({"pretrain_weights": "${OUT_ROOT}/runs/P/ck.pth", "eval": False}, td)
+            self.assertTrue(model_cls.call_args.kwargs["pretrain_weights"].endswith("out/runs/P/ck.pth"))
+            self.assertEqual(model_cls.return_value.train.call_args.kwargs["checkpoint_interval"], 3)
+            ev.assert_not_called()
+
+    def test_default_scores_with_the_config_pretrain_label(self):
+        with tempfile.TemporaryDirectory() as td:
+            model_cls, ev = self.run_main({"pretrain": "cubit"}, td)
+            self.assertEqual(model_cls.call_args.kwargs, {})
+            argv = ev.call_args.args[0]
+            self.assertEqual(argv[argv.index("--pretrain") + 1], "cubit")
 
 
 class VariantTests(unittest.TestCase):

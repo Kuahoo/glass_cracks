@@ -9,6 +9,15 @@ RF-DETR reads a YOLO folder, not Ultralytics train lists, so the train split is 
 pair copies once) plus valid; test is left out so training cannot touch it.
 Re-running the same command resumes from last.ckpt, or only re-scores if training already finished.
 When training ends, run_eval scores the preferred checkpoint (best_total, then ema, then regular).
+
+Optional config keys (plan V5, Workstream 1; names as in train_yolo):
+  data:               a data.yaml (``${DATA_ROOT}`` allowed) whose train/val folders replace `dataset` (proxy pretraining)
+  subsample:          cap on train images, evenly spaced (CUBIT has 58,844 tiles)
+  pretrain_weights:   checkpoint to start from instead of COCO (``${OUT_ROOT}/runs/E9pre_s0/checkpoint_best_total.pth``);
+                      RF-DETR resizes the class head to the dataset's class count
+  eval:               false to skip run_eval (pretraining runs, whose classes differ from the glass set)
+  checkpoint_interval: epochs between 570 MB archive checkpoints (default: one, at the end); last.ckpt is kept every epoch
+  labels:             glass-core label version (E8: v2 = audited copy); sets GLASS_LABELS for training and scoring
 """
 from __future__ import annotations
 
@@ -23,8 +32,10 @@ import yaml
 
 from glass_crack_models import paths
 from glass_crack_models.config import load_config
+from glass_crack_models.data.rasterize import IMAGE_EXTS
 from glass_crack_models.data.relabel_classes import _link_or_copy
 from glass_crack_models.infer.predictors import prefer_rfdetr_checkpoint, torch_device
+from glass_crack_models.protocol import spread
 
 DATASETS = {"linear": paths.linear_dir, "merged": paths.merged_dir}
 VARIANTS = {"nano": "RFDETRSegNano", "small": "RFDETRSegSmall", "medium": "RFDETRSegMedium", "large": "RFDETRSegLarge"}
@@ -40,11 +51,6 @@ def variant_class(name: str):
     return getattr(rfdetr, VARIANTS[key])
 
 
-def spread(items: list, n: int) -> list:
-    """`n` items evenly spaced over a sorted list (sorted order clusters by source dataset)."""
-    return items if n >= len(items) else [items[int(i * len(items) / n)] for i in range(n)]
-
-
 def train_images(src: Path, weighting: str) -> list[Path]:
     """Train images with repeats, exactly as Track A's data_<weighting>.yaml lists them."""
     if weighting == "all":
@@ -55,11 +61,31 @@ def train_images(src: Path, weighting: str) -> list[Path]:
     return [src / ln.removeprefix("./") for ln in lst.read_text().splitlines() if ln.strip()]
 
 
+def label_for(img: Path) -> Path:
+    """Ultralytics rule: the last /images/ becomes /labels/ (covers train/images/x.jpg and images/train/x.jpg)."""
+    head, sep, tail = str(img).rpartition(f"{os.sep}images{os.sep}")
+    return Path(head + f"{os.sep}labels{os.sep}" + tail if sep else str(img)).with_suffix(".txt")
+
+
+def sources(cfg: dict) -> tuple[list[Path], list[Path], list[str]]:
+    """Train entries (with repeats), valid images and class names, from `data:` or the glass `dataset`."""
+    if "data" in cfg:
+        y = paths.resolve(cfg["data"])
+        d = yaml.safe_load(y.read_text())
+        root = paths.resolve(d["path"]) if d.get("path") else y.parent
+        folder = lambda k: sorted(p for p in (root / d[k]).iterdir() if p.suffix.lower() in IMAGE_EXTS)
+        names = d["names"]
+        return folder("train"), folder("val"), [names[k] for k in sorted(names)] if isinstance(names, dict) else list(names)
+    src = DATASETS[cfg["dataset"]]()
+    names = yaml.safe_load((src / "data_all.yaml").read_text())["names"]
+    return train_images(src, cfg.get("weighting", "balanced")), sorted((src / "valid" / "images").iterdir()), list(names)
+
+
 def build_dataset(cfg: dict, out: Path, smoke: bool = False) -> Path:
     """YOLO folder for RF-DETR: <out>/{train,valid}/{images,labels} + data.yaml (hard links, copies as fallback)."""
-    src = DATASETS[cfg["dataset"]]()
-    train = train_images(src, cfg.get("weighting", "balanced"))
-    valid = sorted((src / "valid" / "images").iterdir())
+    train, valid, names = sources(cfg)
+    if cfg.get("subsample"):
+        train = spread(train, int(cfg["subsample"]))
     if smoke:
         train, valid = spread(sorted(set(train)), SMOKE_TRAIN), spread(valid, SMOKE_VALID)
     shutil.rmtree(out, ignore_errors=True)
@@ -72,11 +98,10 @@ def build_dataset(cfg: dict, out: Path, smoke: bool = False) -> Path:
             seen[img.name] += 1
             stem = img.stem + (f"_w{k}" if k else "")  # a repeat needs its own file name
             _link_or_copy(img, out / split / "images" / (stem + img.suffix))
-            lbl = img.parent.parent / "labels" / (img.stem + ".txt")
+            lbl = label_for(img)
             (out / split / "labels" / (stem + ".txt")).write_text(lbl.read_text() if lbl.exists() else "")
-    names = yaml.safe_load((src / "data_all.yaml").read_text())["names"]
     (out / "data.yaml").write_text(yaml.safe_dump({"train": "train/images", "val": "valid/images",
-                                                   "nc": len(names), "names": list(names)}))
+                                                   "nc": len(names), "names": names}))
     print(f"dataset: {len(train)} train entries ({len(set(train))} images), {len(valid)} valid -> {out}")
     return out
 
@@ -96,6 +121,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
+    if cfg.get("labels"):
+        os.environ["GLASS_LABELS"] = str(cfg["labels"])
     if args.seed is not None:
         cfg["seed"] = args.seed
     seed = int(cfg.get("seed", 0))
@@ -111,10 +138,12 @@ def main(argv=None):
     if done.exists():
         print(f"{name}: training already finished ({done})")
     else:
+        epochs = int(cfg.get("epochs", 50))
         train_kw = dict(
             output_dir=str(run_dir), seed=seed, lr=float(cfg.get("lr", 1e-4)),
-            epochs=int(cfg.get("epochs", 50)), batch_size=int(cfg.get("batch_size", 2)),
+            epochs=epochs, batch_size=int(cfg.get("batch_size", 2)),
             grad_accum_steps=int(cfg.get("grad_accum_steps", 8)), num_workers=int(cfg.get("workers", 8)),
+            checkpoint_interval=max(2, int(cfg.get("checkpoint_interval", epochs))),  # 1 would disable last.ckpt
         )
         if args.workers is not None:
             train_kw["num_workers"] = args.workers
@@ -130,14 +159,15 @@ def main(argv=None):
         else:
             build_dataset(cfg, run_dir / "dataset", args.smoke)
             (run_dir / "experiment.json").write_text(json.dumps({**cfg, "track": "C"}, indent=1, default=str))
-        variant_class(variant)().train(dataset_dir=str(run_dir / "dataset"), **train_kw)
+        model_kw = {"pretrain_weights": str(paths.resolve(cfg["pretrain_weights"]))} if cfg.get("pretrain_weights") else {}
+        variant_class(variant)(**model_kw).train(dataset_dir=str(run_dir / "dataset"), **train_kw)
         done.write_text(json.dumps({"epochs": train_kw["epochs"], "checkpoint": prefer_rfdetr_checkpoint(run_dir).name}))
 
-    if args.no_eval:
+    if args.no_eval or cfg.get("eval") is False:
         return
     from glass_crack_models.eval import run_eval
     ev = ["--checkpoint", str(prefer_rfdetr_checkpoint(run_dir)), "--exp-id", cfg["exp_id"], "--seed", str(seed),
-          "--task", f"rfdetr-seg-{variant}", "--pretrain", "coco", "--weighting", cfg.get("weighting", ""),
+          "--task", f"rfdetr-seg-{variant}", "--pretrain", cfg.get("pretrain", "coco"), "--weighting", cfg.get("weighting", ""),
           "--compute-units", args.compute_units, "--notes", cfg.get("notes", "")]
     if args.device:
         ev += ["--device", args.device]

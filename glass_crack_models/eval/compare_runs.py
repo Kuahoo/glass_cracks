@@ -10,6 +10,7 @@ No GPU and no data needed. Per run, from the threshold sweeps (0.05 .. 0.95):
   (an oracle number: never used to pick anything);
 - AGDD per view at the frozen threshold (recall, crack recall, precision) and AP per view; the pair
   recall is left out on purpose (report the views separately);
+- curtain-wall pane sets at the frozen threshold (pane recall, outside FP/100, intact alarm; plan V5);
 Then mean +/- SD over seeds per experiment. Writes <out>/compare_runs.csv (per run) and
 <out>/compare_runs.md (tables), default out = OUT_ROOT/results.
 """
@@ -22,6 +23,7 @@ import math
 from pathlib import Path
 
 from glass_crack_models import paths
+from glass_crack_models.eval.panes import METRICS as PANE_METRICS, PANE_SETS
 from glass_crack_models.protocol import AGDD_VIEWS
 
 SPLIT_SWEEPS = {"valid": "merged valid", "test": "merged test"}
@@ -63,7 +65,7 @@ def run_metrics(summary: dict, precisions: list[float]) -> dict:
     out = {"run": f"{meta['exp_id']}_s{meta['seed']}", "exp_id": meta["exp_id"], "seed": meta["seed"],
            "threshold": meta.get("threshold")}
     test = summary.get("test", {})
-    for k in ("recall", "precision", "fp100", "mask_iou"):
+    for k in ("recall", "precision", "fp100", "mask_iou", "cldice"):
         out[f"test_{k}@op"] = test.get(k, float("nan"))
     for split, key in SPLIT_SWEEPS.items():
         rows = sweeps.get(key)
@@ -87,6 +89,9 @@ def run_metrics(summary: dict, precisions: list[float]) -> dict:
         rows = sweeps.get(f"AGDD {v}/ (box)")
         if rows:
             out[f"agdd_{v}_ap"] = pr_auc(rows, f"{v}_recall", f"{v}_precision")
+    for name, s in summary.get("panes", {}).items():
+        for k in PANE_METRICS:
+            out[f"panes_{name}_{k}"] = s.get(k, float("nan"))
     return out
 
 
@@ -135,11 +140,17 @@ def markdown(agg: dict, precisions: list[float]) -> str:
     test_cols = [(f"test_recall@p{p:.2f}", f"Recall @ P≥{p:.2f}", 3) for p in precisions]
     test_cols += [(f"test_fp100@p{p0:.2f}", f"FP/100 @ P≥{p0:.2f}", 1), ("test_ap", "PR area", 3),
                   ("test_best_f1", "Best F1 (oracle)", 3), ("valid_ap", "Valid PR area", 3),
-                  ("test_recall@op", "Recall @ frozen thr", 3), ("threshold", "Frozen thr", 2)]
+                  ("test_recall@op", "Recall @ frozen thr", 3), ("test_cldice@op", "clDice @ frozen thr", 3),
+                  ("threshold", "Frozen thr", 2)]
     agdd_cols = []
     for v in AGDD_VIEWS:
         agdd_cols += [(f"agdd_{v}_recall@op", f"`{v}/` recall", 3), (f"agdd_{v}_crack_recall@op", f"`{v}/` crack recall", 3),
                       (f"agdd_{v}_ap", f"`{v}/` PR area", 3)]
+    pane_cols = []
+    for name in PANE_SETS:
+        pane_cols += [(f"panes_{name}_pane_recall", f"{name} pane recall", 3),
+                      (f"panes_{name}_outside_fp100", f"{name} outside FP/100", 1),
+                      (f"panes_{name}_intact_alarm", f"{name} intact alarm", 3)]
 
     missing = (float("nan"), float("nan"), 0)
 
@@ -151,7 +162,9 @@ def markdown(agg: dict, precisions: list[float]) -> str:
         return "\n".join([head, sep, *body])
 
     return ("## Merged test, threshold-free (mean ± SD over seeds)\n\n" + table(test_cols) +
-            "\n\n## External sets at the frozen threshold (AGDD per view; pair recall not reported)\n\n" + table(agdd_cols) + "\n")
+            "\n\n## External sets at the frozen threshold (AGDD per view; pair recall not reported)\n\n" + table(agdd_cols) +
+            "\n\n## Curtain-wall panes at the frozen threshold (plan V5; external, never used for selection)\n\n" +
+            table(pane_cols) + "\n")
 
 
 def write_csv(rows: list[dict], path: Path):

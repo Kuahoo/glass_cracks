@@ -1,0 +1,6 @@
+# E9 stage 2: E7 recipe on the glass core, initialised from E9pre_s0. Adopt over E7 only if it passes the V5 gate.
+base: e7_rfdetr_seg.yaml
+exp_id: E9
+pretrain_weights: ${OUT_ROOT}/runs/E9pre_s0/checkpoint_best_total.pth
+pretrain: cubit
+notes: "CUBIT pretrain -> glass fine-tune (RF-DETR)"

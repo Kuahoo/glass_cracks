@@ -1,0 +1,6 @@
+# E10 stage 2: E7 recipe on the glass core, initialised from E10pre_s0. Compare with E9.
+base: e7_rfdetr_seg.yaml
+exp_id: E10
+pretrain_weights: ${OUT_ROOT}/runs/E10pre_s0/checkpoint_best_total.pth
+pretrain: cardd
+notes: "CarDD pretrain -> glass fine-tune (RF-DETR)"

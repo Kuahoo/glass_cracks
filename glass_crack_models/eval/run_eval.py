@@ -7,7 +7,8 @@
 2. Sweep thresholds on merged valid, pick max F1 (lenient matching), write operating_point.json next to
    the checkpoint. This threshold is then frozen for test and the external sets.
 3. Valid and test at the frozen threshold with cluster-bootstrap CIs over near-duplicate groups;
-   AGDD per view + pair recall; PR curves for every set; Track A mask mAP50.
+   AGDD per view + pair recall; curtain-wall pane-level sets (eval/panes.py, if present under DATA_ROOT/extras);
+   PR curves for every set; Track A mask mAP50.
 4. Failure galleries on valid (top 20 false negatives / positives).
 5. summary.json in <out>, one row appended to results.csv.
 
@@ -17,6 +18,9 @@ Resolution ablation (plan v4, M1) on a frozen checkpoint, no retraining:
     R2_1024  --imgsz 1024 --whole     whole image, long side 1024 (letterboxed); likewise R2_1280
 Scores are resized back to native size before matching. Use a distinct --exp-id per variant
 (e.g. --exp-id R1), so evals/<exp_id>_s<seed>/ and the results.csv row stay separate.
+
+Re-scoring a finished run (e.g. to add the pane sets): pass the same --exp-id/--seed/--checkpoint plus
+--reuse-cache. Only uncached sets are predicted, and task/pretrain/weighting/notes default to the old run's.
 """
 from __future__ import annotations
 
@@ -35,6 +39,7 @@ from glass_crack_models import paths
 from glass_crack_models.data.rasterize import image_paths, label_path_for, polygon_to_mask, read_yolo
 from glass_crack_models.eval import agdd as agdd_eval
 from glass_crack_models.eval import metrics as M
+from glass_crack_models.eval import panes as pane_eval
 from glass_crack_models.eval.bootstrap import cluster_bootstrap
 from glass_crack_models.eval.match import match
 from glass_crack_models.eval.regions import Region, extract_regions, region_from_mask, union_mask
@@ -333,6 +338,11 @@ def results_row(meta: dict, res: dict) -> dict:
                     row[f"agdd_{v}_{k}"] = _fmt(s[k])
             if "recall_ci" in s:
                 row[f"agdd_{v}_recall_lo"], row[f"agdd_{v}_recall_hi"] = (_fmt(x) for x in s["recall_ci"])
+    for name, s in res.get("panes", {}).items():
+        for k in pane_eval.METRICS:
+            row[f"panes_{name}_{k}"] = _fmt(s.get(k))
+        if "pane_recall_ci" in s:
+            row[f"panes_{name}_pane_recall_lo"], row[f"panes_{name}_pane_recall_hi"] = (_fmt(x) for x in s["pane_recall_ci"])
     return row
 
 
@@ -340,9 +350,18 @@ def results_row(meta: dict, res: dict) -> dict:
 
 def run(args) -> dict:
     t0 = time.time()
+    v = paths.labels_version()
+    if v and not args.exp_id.endswith(f"_{v}"):  # audited labels (GLASS_LABELS): keep these rows apart from v1
+        args.exp_id = f"{args.exp_id}_{v}"
     ck = args.checkpoint.resolve()
     out = args.out or paths.out_root() / "evals" / f"{args.exp_id}_s{args.seed}"
     out.mkdir(parents=True, exist_ok=True)
+    old = out / "summary.json"
+    if args.reuse_cache and old.exists():  # a re-score keeps the run's labels unless given again
+        meta_old = json.loads(old.read_text()).get("meta", {})
+        for k in ("task", "pretrain", "weighting", "notes", "compute_units"):
+            if not getattr(args, k):
+                setattr(args, k, meta_old.get(k) or getattr(args, k))
     predictor = load_predictor(ck, args.device)
     ck_sha = paths.file_sha256(ck)
     infer = make_infer(predictor, args.imgsz, args.whole)
@@ -387,6 +406,13 @@ def run(args) -> dict:
             curves[f"AGDD {v}/ (box)"] = (asw, f"{v}_recall", f"{v}_precision")
         res["agdd_sweep"] = asw
 
+    if not args.skip_panes:
+        for name, items in pane_eval.load_pane_sets(args.limit).items():
+            print(f"[{name}] predicting", flush=True)
+            pmaps = predict_maps(infer, [(it["name"], it["path"]) for it in items], out / "cache" / f"panes_{name}.npz",
+                                 cache_key, args.reuse_cache)
+            res.setdefault("panes", {})[name] = pane_eval.pane_summary(items, pmaps, thr, n_boot)
+
     if predictor.track == "A" and not args.no_map and not args.limit:
         print("[map50] ultralytics val", flush=True)
         res["map50"] = track_a_map50(ck, predictor.class_names, predictor.device)
@@ -424,6 +450,9 @@ def print_report(s: dict):
         a = s["agdd"]
         print("AGDD   " + "  ".join(f"{v}: recall {a[v]['recall']:.3f}" for v in agdd_eval.AGDD_VIEWS if v in a)
               + f"  pair recall {a['pair']['recall']:.3f}")
+    for name, d in s.get("panes", {}).items():
+        print(f"{name:12s} pane recall {d['pane_recall']:.3f}  outside FP/100 {d['outside_fp100']:.1f}  "
+              f"intact alarm {d['intact_alarm']:.3f}  ({d['panes']} panes, {d['images']} images)")
 
 
 def build_parser():
@@ -446,6 +475,7 @@ def build_parser():
     ap.add_argument("--imgsz", type=int, default=None, help="M1 ablation: resize so the long side is N px first")
     ap.add_argument("--whole", action="store_true", help="M1 ablation: one pass per image instead of 640 px tiles")
     ap.add_argument("--skip-agdd", action="store_true")
+    ap.add_argument("--skip-panes", action="store_true", help="Skip the curtain-wall pane-level sets (plan V5, 2.1)")
     ap.add_argument("--no-map", action="store_true", help="Skip Ultralytics mask mAP50 (Track A)")
     return ap
 

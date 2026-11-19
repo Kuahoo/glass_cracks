@@ -17,12 +17,19 @@ def out_root() -> Path:
     return Path(os.environ.get("OUT_ROOT", REPO_ROOT / "outputs")).resolve()
 
 
-def merged_dir() -> Path:
-    return data_root() / "processed" / "glass_merged_seg"
+def labels_version() -> str:
+    """GLASS_LABELS selects a corrected copy of the glass core (plan V5, E8 audit: GLASS_LABELS=v2); empty = original."""
+    return os.environ.get("GLASS_LABELS", "")
 
 
-def linear_dir() -> Path:
-    return data_root() / "processed" / "glass_merged_linear"
+def merged_dir(version: str | None = None) -> Path:
+    v = labels_version() if version is None else version
+    return data_root() / "processed" / ("glass_merged_seg" + (f"_{v}" if v else ""))
+
+
+def linear_dir(version: str | None = None) -> Path:
+    v = labels_version() if version is None else version
+    return data_root() / "processed" / ("glass_merged_linear" + (f"_{v}" if v else ""))
 
 
 def agdd_dir() -> Path:

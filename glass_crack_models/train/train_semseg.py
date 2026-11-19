@@ -149,7 +149,7 @@ def main(argv=None):
 
     model_cfg = {k: cfg[k] for k in ("arch", "encoder")}
     model = build_model(cfg["arch"], cfg["encoder"], cfg.get("encoder_weights"), len(CLASSES)).to(device)
-    loss_fn = make_loss(cfg.get("loss", "bce_dice"), cfg.get("pos_weight"))
+    loss_fn = make_loss(cfg.get("loss", "bce_dice"), cfg.get("pos_weight"), float(cfg.get("cldice_weight", 0.5)))
     opt = torch.optim.AdamW(model.parameters(), lr=float(cfg["lr"]), weight_decay=float(cfg.get("weight_decay", 1e-4)))
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda(int(cfg.get("warmup_epochs", 2)), epochs))
     scaler = torch.amp.GradScaler("cuda", enabled=amp)

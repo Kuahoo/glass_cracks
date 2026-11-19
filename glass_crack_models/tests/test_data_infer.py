@@ -86,6 +86,17 @@ class SemsegTests(unittest.TestCase):
         fn = S.make_loss("bce_dice")
         self.assertLess(fn(good, t).item(), fn(bad, t).item())
 
+    def test_cldice_near_zero_when_exact_near_one_when_disjoint(self):
+        t = torch.zeros(1, 1, 32, 32)
+        t[..., 14:17, 4:28] = 1
+        far = torch.zeros_like(t)
+        far[..., 2:5, 4:28] = 1
+        self.assertLess(S.cldice_loss(t * 40 - 20, t).item(), 0.05)
+        self.assertGreater(S.cldice_loss(far * 40 - 20, t).item(), 0.9)
+        logits = torch.zeros_like(t, requires_grad=True)
+        S.make_loss("bce_dice_cldice", cldice_weight=0.5)(logits, t).backward()
+        self.assertTrue(torch.isfinite(logits.grad).all() and logits.grad.abs().sum() > 0)
+
     def test_weights(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -145,6 +156,36 @@ class SemsegModelTests(unittest.TestCase):
         g = torch.Generator()
         restore_rng(bad, g, g.get_state().to(dtype=torch.int64))
         torch.set_rng_state(fixed)  # must not raise
+
+
+
+class PredictCliTests(unittest.TestCase):
+    """predict.py end to end with a stand-in Track C predictor (plan V5, 4.1)."""
+
+    def test_overlays_masks_and_threshold_from_operating_point(self):
+        import json
+        from unittest.mock import patch
+        import cv2
+        from glass_crack_models.infer import predict as P
+        fake = FakePredictor()
+        fake.track, fake.class_names, fake.device = "C", ["bubble", "crack", "inclusion", "scratch"], "cpu"
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            ck = d / "run" / "checkpoint_best_total.pth"
+            ck.parent.mkdir()
+            ck.write_bytes(b"ck")
+            (ck.parent / "operating_point.json").write_text(json.dumps({"threshold": 0.5}))
+            img = np.zeros((300, 900, 3), np.uint8)
+            cv2.line(img, (100, 150), (800, 150), (0, 0, 255), 5)  # BGR red -> RGB channel 0
+            cv2.imwrite(str(d / "facade.jpg"), img)
+            with patch.object(P, "load_predictor", return_value=fake):
+                P.main(["--checkpoint", str(ck), "--input", str(d / "facade.jpg"), "--out", str(d / "preds"), "--scales", "1.0"])
+            run = json.loads((d / "preds" / "run.json").read_text())
+            res = json.loads((d / "preds" / "facade.json").read_text())
+            self.assertEqual((run["track"], run["threshold"]), ("C", 0.5))
+            self.assertEqual(res["n_instances"], 1)
+            self.assertGreater(res["instances"][0]["length_px"], 600)
+            self.assertTrue((d / "preds" / "facade_overlay.jpg").exists())
 
 
 if __name__ == "__main__":

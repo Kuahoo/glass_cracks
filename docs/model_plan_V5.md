@@ -97,6 +97,8 @@ Each step lists: why, code, config, tests, commands, gate. Code changes land in 
 
 **Gate:** tests pass; `models` merged; E7 row shows 3 seeds.
 
+**Implementation status (2026-11-19):** all V5 code is on branch `v5`; TIDE cells are in `notebooks/tide_v5.ipynb`. `job.sh seeds` runs a 3-seed chain as one background job, and `job.sh` refuses a second concurrent GPU job. `setup.sh` re-unzips `extras.zip` when the pane sets are missing.
+
 ### Workstream 1 — Improve E7
 
 #### 1.1 Magnified inference on E7 (no code) · #55 SAHI, #20
@@ -193,32 +195,23 @@ Wire it into `run_eval.py` exactly like AGDD: a `--skip-panes` flag; a cache at 
 
 #### 2.2 E8 — crack/scratch label audit · V4 M3
 
-The merged dataset (`processed/glass_merged_seg`, 4 classes: 0 bubble, 1 crack, 2 inclusion, 3 scratch) only exists on TIDE; it is unzipped from `bundle_colab.zip`. So the sheets are built there and the fixes are applied there.
+The merged dataset (`processed/glass_merged_seg`, 4 classes: 0 bubble, 1 crack, 2 inclusion, 3 scratch) only exists on TIDE (unzipped from `bundle_colab.zip`), and the sheet tool is a local, untracked script. So the sheets are built and reviewed on the laptop, and the fixes are applied on TIDE.
 
-**Code:**
+**Code (implemented):**
 
-- Add `--classes` to `scripts/label_audit_sheet.py` (instances mode keeps only those class ids). Without it the sheets mix in bubbles and inclusions.
-- New `scripts/apply_audit.py` (~40 lines). It reads a decisions CSV keyed by `index.csv`'s image and instance, and writes a corrected copy, `processed/glass_merged_seg_v2`. It applies two verdicts automatically: `relabel` (crack ↔ scratch) and `delete` (not a defect). It lists `redraw` items for manual fixing in CVAT/Roboflow.
-- One constant in `paths.py` selects the merged folder name, so the switch to v2 is a one-line change.
+- `scripts/label_audit_sheet.py --classes 1 3` keeps crack and scratch only; `instance` stays the annotation's position in its label file.
+- `glass_crack_models/data/apply_audit.py` reads the verdicts and writes `processed/glass_merged_seg_v2` plus its linear twin and weighting lists. Verdicts: `ok`, `relabel` (crack ↔ scratch, or `new_class`), `delete`, `redraw` (listed for manual fixing). It refuses a row whose `class_id` no longer matches the label file.
+- `GLASS_LABELS=v2` (environment, like `DATA_ROOT`) points `paths.merged_dir()`/`linear_dir()` at the copy. `run_eval` then records rows as `<exp>_v2`, so audited and original rows never mix. The `labels: v2` config key sets it for a training run.
 
-**Procedure:**
+**Procedure (`tide_v5.ipynb` §6):**
 
-1. On TIDE, build sheets for crack and scratch in train, valid and test, then download `outputs/audit/`:
+1. On TIDE, zip `glass_merged_seg` for download (§6a). On the laptop, unzip it under `temp/glass_crack_dataset_bundle/processed/` and build sheets per split with `--classes 1 3`.
+2. Review at least 100 crack and 100 scratch instances. Copy the reviewed `instances_index.csv` rows into `docs/audit/e8_decisions.csv` with a `verdict` column; commit and push.
+3. On TIDE, run `apply_audit` (dry run first) and fix any `redraw` polygons by hand in the v2 copy (§6b).
+4. **If any test labels changed, re-score the winner on v2** (§6c, rows `E7_v2` or `E9_v2`) before comparing anything. Otherwise old and new rows are measured against different answer keys.
+5. Train E8 on the winning Track C recipe, 3 seeds (§6d); it is scored as `E8_v2`.
 
-   ```bash
-   for SPLIT in train valid test; do
-     "$PY" scripts/label_audit_sheet.py --images "$DATA_ROOT/processed/glass_merged_seg/$SPLIT/images" \
-       --labels "$DATA_ROOT/processed/glass_merged_seg/$SPLIT/labels" --mode instances --classes 1 3 \
-       --out "$OUT_ROOT/audit/$SPLIT"
-   done
-   ```
-
-2. Review at least 100 crack and 100 scratch instances. Record each verdict (`ok`, `relabel`, `delete`, `redraw`) in `docs/audit/e8_decisions.csv`. It is small, so commit it for reproducibility.
-3. On TIDE, run `scripts/apply_audit.py` and fix any `redraw` items by hand. Rebuild the linear set and weighting lists (`python -m glass_crack_models.data.relabel_classes`), then switch the `paths.py` constant to v2. Keep v1 untouched.
-4. **If any test labels changed, re-score every reported checkpoint** (eval only, no retraining) before comparing anything. Otherwise old and new rows are measured against different answer keys.
-5. Train E8 on the winning Track C recipe (E9 if it passed, else E7), 3 seeds.
-
-**Config:** `configs/e8_rfdetr_audited.yaml`, with `base:` set to the winning Track C config and `exp_id: E8`. The dataset change comes from the paths constant, not a new key.
+**Config:** `configs/e8_rfdetr_audited.yaml` (`base:` = the winning Track C config, `labels: v2`).
 
 **Gate:** standard, vs the winning recipe re-scored on the v2 test labels. Also report the audit itself (share of instances changed, by type); that number belongs in the report whether or not E8 passes.
 
@@ -287,7 +280,7 @@ Cite only ✅ entries in `docs/literature.md`, and confirm the 24 ⚠️ entries
 | E9pre | RF-DETR on 8k CUBIT tiles, 10 epochs | 1 | — | 1.2 | `data`, `subsample`, `pretrain_weights`, `eval` |
 | E9 | E7 recipe from E9pre | 3 | E7 | 1.2 | — |
 | E10pre / E10 | CarDD instead of CUBIT (only if E9 passes) | 1 / 3 | E9 | 1.3 | none |
-| E8 | Winning Track C recipe on audited labels | 3 | winner, re-scored | 2.2 | `--classes`, `apply_audit.py`, `paths.py` constant |
+| E8 | Winning Track C recipe on audited labels | 3 | winner re-scored as `<exp>_v2` | 2.2 | `--classes`, `apply_audit.py`, `GLASS_LABELS` |
 | E3c | U-Net + clDice | 3 | E3 | 3.1 | clDice loss |
 | E3d | E3c with DeepLabV3+ (only if E3c fails) | 3 | E3 | 3.1 | none |
 | — | Pane metrics on E1, E5, E7 and all new runs | eval only | — | 2.1 | `eval/panes.py` |
@@ -311,16 +304,16 @@ Rates measured on the L40: E7 ≈ 2.2 min/epoch on the 1,378-image balanced list
 
 Every job fits inside one 12 h session. Do not raise `subsample` above ~25k without checking this.
 
-**Disk:** RF-DETR writes a 570 MB `checkpoint_<n>.ckpt` every 10 epochs (≈ 2.9 GB per run). Delete the periodic checkpoints once `train_done.json` exists, keeping `checkpoint_best_total.pth` and `last.ckpt`. If the `rfdetr` 1.12.1 train call accepts a checkpoint-interval argument, pass it through the config instead. Check this during 0.5.
+**Disk:** RF-DETR 1.12.1 wrote a 570 MB `checkpoint_<n>.ckpt` every 10 epochs (≈ 2.9 GB per run). `train_rfdetr` now passes `checkpoint_interval` (default: the epoch count), so a run keeps `last.ckpt`, the best checkpoints and one archive.
 
 **Order:**
 
 | Session | Where | Work |
 |---|---|---|
 | A | Laptop | 0.1–0.5: commit, merge, V5 code PR, unit tests |
-| B | TIDE | 0.2 · 2.1 re-scoring · 1.1 · 2.2 step 1 (audit sheets) · E9pre smoke · E9pre |
+| B | TIDE | 0.2 · 2.1 re-scoring · 1.1 · 2.2 step 1 (zip the core) · E9pre smoke · E9pre |
 | C | TIDE | E9 × 3 · E3c × 3 |
-| D | Laptop, in parallel with B and C | 2.2 review of the sheets built in session B (human time, the critical path for E8) |
+| D | Laptop, in parallel with B and C | 2.2 sheets + review from the core zipped in session B (human time, the critical path for E8) |
 | E | TIDE | E8 re-scoring + E8 × 3 · E10 if E9 passed · E3d if needed |
 | F | Laptop | 4.1, 4.2 · update `NEXT.md` and `README.md` |
 

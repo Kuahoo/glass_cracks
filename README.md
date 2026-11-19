@@ -17,7 +17,7 @@ Segment visible cracks and scratches (merged into one `linear_defect` target) on
 
 - **Track A:** YOLO-seg (`yolo26s-seg`, Ultralytics 8.4.177). E1 = 4 classes (bubble, crack, inclusion, scratch; scored as crack OR scratch). E2 = `linear_defect` only.
 - **Track B:** semantic segmentation (`segmentation-models-pytorch`, kept for academic comparisons against Track A). Config keys `arch` (unet, unetplusplus, fpn, deeplabv3plus, segformer, ...) and `encoder` (resnet34, resnet50, mit_b2, ...); defaults `unet` + `resnet34`. E3 = U-Net ResNet34, BCE + Dice (equal weight).
-- **Track C:** RF-DETR-Seg (`e7_rfdetr_seg.yaml`, default Large). Trained via `train_rfdetr.py`; scored with the same `run_eval` protocol for architecture compare vs E1/E3.
+- **Track C:** RF-DETR-Seg (`e7_rfdetr_seg.yaml`, default Large). Trained via `train_rfdetr.py`; scored with the same `run_eval` protocol. **E7 is the best model and the plan V5 primary** (`docs/model_plan_V5.md`).
 - **Parked:** LoRA-adapted SAM / SegFormer (see Section 8; former “Track C” ideas now sit behind RF-DETR).
 
 ---
@@ -38,8 +38,8 @@ Repo root `/home/kuahoo/work/sdsu/2026_fall_sdsu/cracked`:
 
 | Path | What it is |
 |---|---|
-| `glass_crack_models/` | Package: `paths.py`, `protocol.py`, `data/`, `train/` (`train_yolo.py` Track A, `train_semseg.py` Track B, `train_rfdetr.py` Track C), `eval/` (`run_eval.py`, `match.py`, `metrics.py`, `agdd.py`, `bootstrap.py`, **`compare_runs.py`**, **`agdd_box_scores.py`**), `infer/` (YOLO / U-Net / RF-DETR predictors), `viz/`, `configs/` (`e1`–`e6` + `e7_rfdetr_seg`), `tests/` |
-| `notebooks/` | `tide_setup.ipynb` (first-time TIDE setup, E1-E3 jobs), **`tide_v4.ipynb`** (current plan v4 session) |
+| `glass_crack_models/` | Package: `paths.py`, `protocol.py`, `data/`, `train/` (`train_yolo.py` Track A, `train_semseg.py` Track B, `train_rfdetr.py` Track C), `eval/` (`run_eval.py`, `match.py`, `metrics.py`, `agdd.py`, `bootstrap.py`, **`compare_runs.py`**, **`agdd_box_scores.py`**), `infer/` (YOLO / U-Net / RF-DETR predictors), `viz/`, `configs/` (`e1`–`e7`; V5: `e3c`/`e3d` clDice, `e8` audited labels, `e9`/`e10` proxy pretraining for RF-DETR), `tests/` |
+| `notebooks/` | `tide_setup.ipynb` (first-time TIDE setup, E1-E3 jobs), `tide_v4.ipynb` (plan v4, done), **`tide_v5.ipynb`** (current plan V5 session) |
 | `scripts/tide/` | `env.sh`, `setup.sh` (validates and unzips `bundle_colab.zip`, then optional `extras.zip`), `job.sh` |
 | `scripts/` | **`build_extras.sh`** (laptop: builds `data/extras/` + `data/extras.zip`), `profile_datasets.py` |
 | `phase_0/` | `prepare_dataset_bundle.py` (also builds the CarDD and hard-negative extras via `--only`), `RESEARCH.md` |
@@ -70,7 +70,7 @@ bash "$CODE_DIR/scripts/tide/job.sh" start E1_s0 glass_crack_models.train.train_
     --config e1_yolo_4class.yaml --seed 0 --device 0 --workers "$WORKERS" --compute-units "TIDE $GPU_NAME"
 bash "$CODE_DIR/scripts/tide/job.sh" status          # tail <name> [lines] | stop <name>
 ```
-Use a new job name per seed, one job at a time. Rerunning an interrupted run resumes. **Re-evaluating a finished run now replaces its results.csv row** (same `exp_id` + `seed` + `checkpoint_sha256`) instead of appending a duplicate. After pushing new code, run cell 1 of `tide_v4.ipynb` (pull, `setup.sh`). Re-score from cache: `run_eval --checkpoint ... --exp-id E2 --seed 0 --reuse-cache`.
+Use a new job name per seed, one job at a time. Rerunning an interrupted run resumes. **Re-evaluating a finished run now replaces its results.csv row** (same `exp_id` + `seed` + `checkpoint_sha256`) instead of appending a duplicate. After pushing new code, run §0 of `tide_v5.ipynb` (pull, `setup.sh`). `job.sh seeds <name> "0 1 2" <module> ...` runs seeds in one background job. Re-score from cache: `run_eval --checkpoint ... --exp-id E2 --seed 0 --reuse-cache`.
 
 ---
 
@@ -81,6 +81,7 @@ Use a new job name per seed, one job at a time. Rerunning an interrupted run res
 
 ### 3.2 External test sets (never trained on, never used for tuning)
 - **AGDD:** aircraft glass, box labels, two views `images/` and `image/` sharing one label set; scored at box level. Report **per view**; `images/` is the main external number. Do not average the views.
+- **Curtain-wall panes (plan V5):** `extras/curtainwall_test/test` (78 images) and `extras/broken_pane/test` (68) label whole broken panes, so `eval/panes.py` reports pane recall, outside FP/100 and the alarm rate on intact facades at the frozen threshold.
 
 ### 3.3 Other datasets (profiled 2026-10-15; see `docs/profile_summary.md`)
 | Dataset | Images | Role | Profile verdict |
@@ -169,7 +170,7 @@ bash "$CODE_DIR/scripts/tide/job.sh" start E3_s0 glass_crack_models.train.train_
 "$PY" -m glass_crack_models.infer.predict --checkpoint "$OUT_ROOT/runs/E1_s0/weights/best.pt" --input photo.jpg --out preds/
 ```
 
-Or run `notebooks/tide_v4.ipynb` top to bottom.
+Or run `notebooks/tide_v5.ipynb` top to bottom.
 
 ---
 
@@ -191,7 +192,11 @@ Glass-specific work is scarce. Foundation-model adaptation (CrackSAM, Segment An
 Threshold-free E1/E2/E3 comparison, AGDD per view, dataset profiling, housekeeping. E1 is the base (test recall @P>=0.85 0.825 +/- 0.010, PR area 0.828).
 The first E4 run (scale/colour only, seed 0) is archived as `E4old` by `tide_v4.ipynb` cell 2.
 
-### Plan v4 work order (current; `notebooks/tide_v4.ipynb`)
+### Plan V5 (current; `docs/model_plan_V5.md`, `notebooks/tide_v5.ipynb`)
+
+E7 is the primary model. V5: magnified inference on E7 (`R1C`, `R2C_1024`); CUBIT/CarDD pretraining for RF-DETR (`E9`, `E10`); curtain-wall pane-level test; crack/scratch audit → `glass_merged_seg_v2` (`apply_audit`, `GLASS_LABELS=v2`) → `E8`; clDice for Track B (`E3c`, fallback `E3d`); `predict.py` on the final checkpoint. New `train_rfdetr` keys: `data`, `subsample`, `pretrain_weights`, `eval`, `checkpoint_interval`, `labels`.
+
+### Plan v4 work order (done; `notebooks/tide_v4.ipynb`)
 
 | Step | Run | Config | Status |
 |---|---|---|---|

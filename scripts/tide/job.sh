@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Background jobs that survive closed browser tabs and kernel restarts (not a server stop).
 #   bash scripts/tide/job.sh start E2 glass_crack_models.train.train_yolo --config e2_yolo_linear.yaml --seed 0
+#   bash scripts/tide/job.sh seeds E9 "0 1 2" glass_crack_models.train.train_rfdetr --config e9_rfdetr_cubit_ft.yaml
+#        (one background job running the seeds in turn; log per seed: <name>_s<seed>.log)
 #   bash scripts/tide/job.sh status
 #   bash scripts/tide/job.sh tail E2 [lines]
 #   bash scripts/tide/job.sh stop E2
@@ -12,6 +14,18 @@ LOGS="$OUT_ROOT/logs"
 mkdir -p "$LOGS"
 
 running() { [ -f "$LOGS/$1.pid" ] && kill -0 "$(cat "$LOGS/$1.pid")" 2>/dev/null; }
+# One GPU job at a time: refuse to start while another job runs (override with ALLOW_PARALLEL=1).
+other_running() {
+    shopt -s nullglob
+    for p in "$LOGS"/*.pid; do n=$(basename "$p" .pid); [ "$n" != "$1" ] && running "$n" && { echo "$n"; return 0; }; done
+    return 1
+}
+guard() {
+    if running "$1"; then echo "$1 is already running (pid $(cat "$LOGS/$1.pid")); log: $LOGS/$1.log"; exit 1; fi
+    if [ -z "${ALLOW_PARALLEL:-}" ] && o=$(other_running "$1"); then
+        echo "$o is still running; wait for it (job.sh status) or set ALLOW_PARALLEL=1"; exit 1
+    fi
+}
 # Last lines of a log, with progress-bar carriage returns and terminal escape codes removed.
 clean_tail() { tail -c 200000 "$LOGS/$1.log" 2>/dev/null | tr '\r' '\n' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -v '^\s*$' | tail -n "$2"; }
 
@@ -19,14 +33,24 @@ cmd="${1:-status}"; shift || true
 case "$cmd" in
     start)
         name="$1"; shift
-        if running "$name"; then
-            echo "$name is already running (pid $(cat "$LOGS/$name.pid")); log: $LOGS/$name.log"; exit 1
-        fi
+        guard "$name"
         cd "$CODE_DIR"
         echo "=== $(date '+%F %T') | ${GPU_NAME:-no gpu} | workers $WORKERS | $*" >> "$LOGS/$name.log"
         setsid nohup "$PY" -u -m "$@" >> "$LOGS/$name.log" 2>&1 < /dev/null &
         echo $! > "$LOGS/$name.pid"
         echo "started $name (pid $!); log: $LOGS/$name.log"
+        ;;
+    seeds)
+        name="$1"; seeds="$2"; shift 2
+        guard "$name"
+        cd "$CODE_DIR"
+        args=$(printf '%q ' "$@")
+        setsid nohup bash -c "for s in $seeds; do
+            echo \"=== \$(date '+%F %T') | ${GPU_NAME:-no gpu} | workers $WORKERS | $args--seed \$s\" | tee -a \"$LOGS/${name}_s\$s.log\" >> \"$LOGS/$name.log\"
+            \"$PY\" -u -m $args--seed \$s >> \"$LOGS/${name}_s\$s.log\" 2>&1 < /dev/null || echo \"seed \$s failed (see ${name}_s\$s.log)\" >> \"$LOGS/$name.log\"
+        done; echo \"=== \$(date '+%F %T') seeds $seeds done\" >> \"$LOGS/$name.log\"" > /dev/null 2>&1 < /dev/null &
+        echo $! > "$LOGS/$name.pid"
+        echo "started $name (pid $!), seeds $seeds; logs: $LOGS/$name.log and $LOGS/${name}_s<seed>.log"
         ;;
     status)
         shopt -s nullglob
@@ -46,6 +70,6 @@ case "$cmd" in
         else echo "$1 is not running"; fi
         ;;
     *)
-        echo "usage: job.sh start <name> <module> [args...] | status | tail <name> [lines] | stop <name>"; exit 2
+        echo "usage: job.sh start <name> <module> [args...] | seeds <name> \"<seeds>\" <module> [args...] | status | tail <name> [lines] | stop <name>"; exit 2
         ;;
 esac

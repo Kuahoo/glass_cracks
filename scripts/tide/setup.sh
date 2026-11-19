@@ -120,9 +120,11 @@ if [ ! -f "$DATA_ROOT/processed/glass_merged_seg/manifest.csv" ]; then
     unzip_into_data "$ZIP"
 fi
 
-# Plan v4 extras (scripts/build_extras.sh on the laptop): CUBIT tiles, CarDD subset, hard negatives.
-# Needed only by E4b, E5 and E6. Upload extras.zip to $GC_ROOT, or set EXTRAS_URL to a Google Drive link.
-if [ ! -f "$DATA_ROOT/extras/cubit_tiles/data.yaml" ]; then
+# Extras (scripts/build_extras.sh on the laptop): CUBIT tiles, CarDD subset, hard negatives, and the
+# curtain-wall pane sets (plan V5, 2.1). Needed by E4b, E5/E6, E9/E10 and the pane-level test.
+# Upload extras.zip to $GC_ROOT, or set EXTRAS_URL to a Google Drive link; an older zip without the
+# pane sets is unzipped again when a newer one is uploaded.
+if [ ! -f "$DATA_ROOT/extras/cubit_tiles/data.yaml" ] || [ ! -f "$DATA_ROOT/extras/curtainwall_test/data.yaml" ]; then
     EXTRAS="$GC_ROOT/extras.zip"
     if [ ! -f "$EXTRAS" ] && [ -n "${EXTRAS_URL:-}" ]; then
         "$PY" -m pip install -q gdown && "$PY" -m gdown --fuzzy "$EXTRAS_URL" -O "$EXTRAS"
@@ -130,7 +132,7 @@ if [ ! -f "$DATA_ROOT/extras/cubit_tiles/data.yaml" ]; then
     if [ -f "$EXTRAS" ]; then
         unzip_into_data "$EXTRAS" && rm "$EXTRAS"
     else
-        echo "NOTE: no $EXTRAS yet; E1-E4 and the R0-R2 ablation run without it, E4b/E5/E6 need it."
+        echo "NOTE: no $EXTRAS (or it lacks the pane sets); E4b/E5/E6/E9/E10 and the curtain-wall pane test need it."
     fi
 fi
 

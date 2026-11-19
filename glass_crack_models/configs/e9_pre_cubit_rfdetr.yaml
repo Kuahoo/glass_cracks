@@ -1,0 +1,9 @@
+# E9 stage 1 (plan V5, 1.2): RF-DETR-Seg Large pretrained on CUBIT crack tiles (class 0 = linear_defect).
+# 8,000 of the 58,844 tiles keep it to ~2.5 h on the L40. One seed; E9 fine-tunes from its best checkpoint.
+base: e7_rfdetr_seg.yaml
+exp_id: E9pre
+data: ${DATA_ROOT}/extras/cubit_tiles/data.yaml
+subsample: 8000
+epochs: 10
+eval: false
+notes: "CUBIT crack pretraining for RF-DETR"

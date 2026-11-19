@@ -1,0 +1,7 @@
+# E3c (plan V5, 3.1): E3 U-Net ResNet34 plus a clDice term, aimed at E3's fragmented, blob-like false positives.
+# Fixed if best test precision reaches 0.80 on 2 of 3 seeds; otherwise run E3d once, then freeze Track B.
+base: e3_unet_r34.yaml
+exp_id: E3c
+loss: bce_dice_cldice
+cldice_weight: 0.5
+notes: "U-Net R34 + clDice"

@@ -1,0 +1,7 @@
+# E10 stage 1 (plan V5, 1.3; run only if E9 passes): RF-DETR-Seg Large pretrained on CarDD crack + glass shatter.
+base: e7_rfdetr_seg.yaml
+exp_id: E10pre
+data: ${DATA_ROOT}/extras/cardd/data.yaml
+epochs: 10
+eval: false
+notes: "CarDD pretraining for RF-DETR"

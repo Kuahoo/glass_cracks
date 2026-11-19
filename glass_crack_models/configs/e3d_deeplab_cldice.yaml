@@ -1,0 +1,5 @@
+# E3d (plan V5, 3.1 fallback; run only if E3c fails): E3c with DeepLabV3+ (the architecture of literature #2).
+base: e3c_unet_r34_cldice.yaml
+exp_id: E3d
+arch: deeplabv3plus
+notes: "DeepLabV3+ R34 + clDice"
