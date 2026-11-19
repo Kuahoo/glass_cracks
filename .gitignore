@@ -86,3 +86,21 @@ config.local.yml
 
 # Annotation export bundles (CVAT / Label Studio)
 /exports/
+
+.claude/
+.omp/
+Claud_Context.md
+old_outputs/
+scripts/apply_review.py
+scripts/common.py
+scripts/evaluate_pipeline.py
+scripts/export_review.py
+scripts/fetch_roboflow.py
+scripts/gate_sources.py
+scripts/label_audit_sheet.py
+scripts/preprocess.py
+scripts/preprocess_params.json
+scripts/review_ui.py
+server.md
+tests/
+
