@@ -102,6 +102,7 @@ scripts/preprocess.py
 scripts/preprocess_params.json
 scripts/review_ui.py
 scripts/verdict_ui.py
+scripts/redraw_ui.py
 server.md
 tests/
 
