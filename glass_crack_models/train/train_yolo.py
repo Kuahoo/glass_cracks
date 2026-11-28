@@ -15,9 +15,7 @@ Optional config keys (plan v4):
 """
 from __future__ import annotations
 
-import argparse
 import json
-import os
 import random
 from pathlib import Path
 
@@ -25,10 +23,8 @@ import torch
 import yaml
 
 from glass_crack_models import paths
-from glass_crack_models.config import load_config
 from glass_crack_models.protocol import spread
-
-DATASETS = {"linear": paths.linear_dir, "merged": paths.merged_dir}
+from glass_crack_models.train.common import DATASETS, parser, setup
 
 
 def data_yaml(cfg: dict, run_dir: Path) -> Path:
@@ -58,7 +54,6 @@ def with_hard_negatives(y: Path, neg_dir: Path, frac: float, run_dir: Path) -> P
     negs = sorted(str(p) for p in neg_dir.glob("*.jpg"))
     k = min(len(negs), round(len(core) * frac / (1 - frac)))
     lst = run_dir / "train_hard_negatives.txt"
-    run_dir.mkdir(parents=True, exist_ok=True)
     lst.write_text("\n".join(core + random.Random(0).sample(negs, k)) + "\n")
     print(f"hard negatives: {k} of {len(negs)} added to {len(core)} train entries ({k / (k + len(core)):.0%})")
     out = run_dir / "data_hard_negatives.yaml"
@@ -76,7 +71,6 @@ def smoke_yaml(cfg: dict, run_dir: Path, n: int = 64) -> Path:
     ds = DATASETS[cfg["dataset"]]()
     imgs = sorted((ds / "train" / "images").iterdir())
     pick = spread(imgs, min(n, len(imgs)))
-    run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "smoke_train.txt").write_text("\n".join(str(p) for p in pick) + "\n")
     names = yaml.safe_load((ds / "data_all.yaml").read_text())["names"]
     y = run_dir / "smoke_data.yaml"
@@ -91,28 +85,10 @@ def finished(last: Path) -> bool:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", required=True)
-    ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--weighting", default=None, help="Override config: all | balanced | no_augpairs")
-    ap.add_argument("--device", default=None)
-    ap.add_argument("--smoke", action="store_true", help="1 epoch, 5%% of train, imgsz 320, CPU; eval on 12 images")
-    ap.add_argument("--epochs", type=int, default=None, help="Override config (and the smoke default of 1)")
-    ap.add_argument("--fresh", action="store_true", help="Ignore an existing last.pt")
-    ap.add_argument("--no-eval", action="store_true")
-    ap.add_argument("--workers", type=int, default=None, help="Override config dataloader workers")
-    ap.add_argument("--compute-units", default="", help="Compute used, e.g. Colab units or the cluster GPU (logged to results.csv)")
-    args = ap.parse_args(argv)
-
-    cfg = load_config(args.config)
-    if args.seed is not None:
-        cfg["seed"] = args.seed
-    if args.weighting:
-        cfg["weighting"] = args.weighting
-    seed = int(cfg.get("seed", 0))
-    name = f"{cfg['exp_id']}_s{seed}" + ("_smoke" if args.smoke else "")
-    project = paths.out_root() / "runs"
-    run_dir = project / name
+    args = parser(__doc__, "1 epoch, 64 train images, imgsz 320, CPU; eval on 12 images").parse_args(argv)
+    run = setup(args)
+    cfg, seed, name, run_dir = run.cfg, run.seed, run.name, run.dir
+    project = run_dir.parent
     last, best = run_dir / "weights" / "last.pt", run_dir / "weights" / "best.pt"
 
     from ultralytics import YOLO
@@ -136,23 +112,11 @@ def main(argv=None):
         print(f"{name}: resuming from {last}")
         YOLO(str(last)).train(resume=True)
     else:
-        run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "experiment.json").write_text(json.dumps({k: v for k, v in cfg.items()}, indent=1, default=str))
         YOLO(str(paths.resolve(cfg["model"]))).train(**train_kw)
 
-    if args.no_eval or not cfg.get("eval", True):
-        return
-    from glass_crack_models.eval import run_eval
-    ev = ["--checkpoint", str(best), "--exp-id", cfg["exp_id"], "--seed", str(seed),
-          "--task", Path(cfg["model"]).stem, "--pretrain", cfg.get("pretrain", ""), "--weighting", cfg.get("weighting", ""),
-          "--compute-units", args.compute_units, "--notes", cfg.get("notes", "")]
-    if args.device:
-        ev += ["--device", args.device]
-    if args.smoke:
-        ev += ["--limit", "12", "--bootstrap", "200", "--out", str(paths.out_root() / "evals" / name)]
-    run_eval.main(ev)
+    run.evaluate(best, Path(cfg["model"]).stem)
 
 
 if __name__ == "__main__":
-    os.environ.setdefault("PYTHONHASHSEED", "0")
     main()

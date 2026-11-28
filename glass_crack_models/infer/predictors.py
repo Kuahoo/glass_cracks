@@ -2,6 +2,7 @@
 
 Track A (YOLO-seg): score = max over detections of (confidence x mask), per evaluated class.
 Track B (smp): score = sigmoid probability.
+Track C (RF-DETR) and Track D (Mask R-CNN): score = max over instances of (confidence x binary mask).
 Evaluated classes: `linear_defect` always (for 4-class models: crack OR scratch), plus `crack` when the
 model has a separate crack class.
 """
@@ -189,6 +190,35 @@ class RfDetrPredictor:
         return out
 
 
+class MaskRcnnPredictor:
+    track = "D"
+
+    def __init__(self, checkpoint: str | Path, device: str | None = None, conf: float = 0.01):
+        from glass_crack_models.train.train_maskrcnn import build_model
+        self.checkpoint = str(checkpoint)
+        ck = torch.load(self.checkpoint, map_location="cpu", weights_only=False)
+        self.class_names = list(ck["classes"])
+        self.model = build_model(len(self.class_names), ck["config"]["mask_head"], coco=False)
+        self.model.load_state_dict(ck["model"])
+        self.model.roi_heads.score_thresh = conf  # keep low-confidence instances for the PR sweep
+        self.device = torch_device(device)
+        self.model.to(self.device).eval()
+        self.sources = eval_class_sources(self.class_names)
+        self.eval_classes = list(self.sources)
+
+    @torch.no_grad()
+    def predict_batch(self, tiles: list[np.ndarray]) -> list[dict[str, np.ndarray]]:
+        from glass_crack_models.train.train_maskrcnn import to_tensor
+        outs = self.model([to_tensor(t).to(self.device) for t in tiles])
+        maps = []
+        for t, o in zip(tiles, outs):
+            h, w = t.shape[:2]
+            masks = (o["masks"][:, 0] > 0.5).cpu().numpy()
+            maps.append(score_maps_from_instances(h, w, masks, o["scores"].cpu().numpy(),
+                                                  (o["labels"] - 1).cpu().numpy(), self.class_names))
+        return maps
+
+
 def load_predictor(checkpoint: str | Path, device: str | None = None):
     p = Path(checkpoint)
     # Track C first: RF-DETR checkpoints are also .pth, so check before the generic Track B route.
@@ -197,6 +227,8 @@ def load_predictor(checkpoint: str | Path, device: str | None = None):
         track is None and (p.name.lower().startswith("checkpoint_best_") or "rfdetr" in p.name.lower())
     ):
         return RfDetrPredictor(p, device)
+    if track == "D":
+        return MaskRcnnPredictor(p, device)
     if p.suffix == ".pth":
         return SemsegPredictor(p, device)
     return YoloPredictor(p, device)

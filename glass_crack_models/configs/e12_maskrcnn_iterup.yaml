@@ -1,0 +1,5 @@
+# E12 (plan V6, R1): E12a with an iterative up-sampling mask head (28 -> 56 -> 112), as in literature #6.
+base: e12a_maskrcnn.yaml
+exp_id: E12
+mask_head: iterative_up
+notes: "Mask R-CNN + iterative up-sampling head (#6 reproduction)"

@@ -125,6 +125,30 @@ class MetricTests(unittest.TestCase):
         self.assertTrue(np.isnan(summ["fp100_negdefect"]))
         self.assertGreater(summ["cldice"], 0.0)
 
+    def test_pixel_metrics(self):
+        h = w = 64
+        gt = region_from_mask(box_mask(h, w, 5, 5, 25, 10))  # 100 px
+        perfect = np.zeros((h, w), np.float32)
+        perfect[5:10, 5:25] = 0.9
+        s = M.summarize([M.image_record(perfect, [gt], 0.5, "linear")])
+        for k in M.PX_STATS:
+            self.assertAlmostEqual(s[k], 1.0, msg=k)
+        disjoint = np.zeros((h, w), np.float32)
+        disjoint[40:45, 40:60] = 0.9  # 100 px, no overlap
+        s = M.summarize([M.image_record(disjoint, [gt], 0.5, "linear")])
+        self.assertEqual((s["px_precision"], s["px_recall"], s["px_f1"]), (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(s["px_accuracy"], 1 - 200 / (h * w))
+        self.assertAlmostEqual(s["px_miou"], (0 + (h * w - 200) / (h * w)) / 2)
+        half = np.zeros((h, w), np.float32)
+        half[5:10, 5:15] = 0.9  # 50 px inside the GT
+        s = M.summarize([M.image_record(half, [gt], 0.5, "linear")])
+        self.assertAlmostEqual(s["px_precision"], 1.0)
+        self.assertAlmostEqual(s["px_recall"], 0.5)
+        self.assertAlmostEqual(s["px_f1"], 2 / 3)
+
+    def test_pixel_metrics_tolerate_old_records(self):
+        self.assertTrue(np.isnan(M.px_f1({"inter": 3})))
+
     def test_crack_counts(self):
         h = w = 64
         crack = region_from_mask(box_mask(h, w, 5, 5, 25, 10), label=1)

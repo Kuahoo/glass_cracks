@@ -1,0 +1,13 @@
+# E12a (plan V6, R1): stock Mask R-CNN R50-FPN v2, COCO init, on the 4-class glass core.
+# The Mask R-CNN baseline that literature #6 (GlassCurtainCrackNet) compares against.
+exp_id: E12a
+track: D
+mask_head: stock
+dataset: merged
+weighting: balanced
+epochs: 26
+lr_steps: [16, 22]
+batch: 4
+seed: 0
+workers: 8
+notes: "Mask R-CNN R50-FPN v2 (stock head), #6 baseline"

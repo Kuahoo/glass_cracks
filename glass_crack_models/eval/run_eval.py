@@ -324,7 +324,7 @@ def results_row(meta: dict, res: dict) -> dict:
         if not s:
             continue
         for k in ("recall", "precision", "f1", "mask_iou", "fp100", "fp100_unannotated", "fp100_negdefect",
-                  "strict_recall", "strict_precision", "cldice", "crack_recall"):
+                  "strict_recall", "strict_precision", "cldice", "crack_recall", *M.PX_STATS):
             row[f"{split}_{k}"] = _fmt(s.get(k))
             if f"{k}_ci" in s:
                 row[f"{split}_{k}_lo"], row[f"{split}_{k}_hi"] = (_fmt(v) for v in s[f"{k}_ci"])
@@ -395,9 +395,11 @@ def run(args) -> dict:
         res["test"] = seg_summary(test, tmaps, thr, n_boot)
         curves["merged test"] = (seg_sweep(test, tmaps), "recall", "precision")
 
-    if not args.skip_agdd:
+    images = [] if args.skip_agdd else spread(agdd_eval.load_agdd(), args.limit)
+    if not args.skip_agdd and not images:
+        print("[agdd] no AGDD images found; skipped", flush=True)
+    if images:
         print("[agdd] predicting", flush=True)
-        images = spread(agdd_eval.load_agdd(), args.limit)
         lst = [(f"{v}/{img.key}", p) for img in images for v, p in img.views.items()]
         amaps = predict_maps(infer, lst, out / "cache" / "agdd.npz", cache_key, args.reuse_cache)
         res["agdd"] = agdd_summary(images, amaps, thr, n_boot)

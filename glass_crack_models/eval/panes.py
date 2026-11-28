@@ -17,6 +17,7 @@ import numpy as np
 from glass_crack_models import paths
 from glass_crack_models.data.rasterize import image_paths, label_path_for, polygon_to_mask
 from glass_crack_models.eval.bootstrap import cluster_bootstrap
+from glass_crack_models.eval.metrics import div, sum_records
 from glass_crack_models.eval.regions import extract_regions, union_mask
 from glass_crack_models.protocol import MIN_REGION_PX, spread
 
@@ -61,21 +62,17 @@ def pane_record(score_map: np.ndarray, panes: list[np.ndarray], thr: float) -> d
             "intact": int(not masks), "alarms": int(not masks and bool(regions))}
 
 
-def _div(a, b):
-    return a / b if b else float("nan")
-
-
 def stats(s: dict) -> dict:
-    return {"pane_recall": _div(s["hits"], s["panes"]), "outside_fp100": 100 * _div(s["outside"], s["images"]),
-            "intact_alarm": _div(s["alarms"], s["intact"])}
+    return {"pane_recall": div(s["hits"], s["panes"]), "outside_fp100": 100 * div(s["outside"], s["images"]),
+            "intact_alarm": div(s["alarms"], s["intact"])}
 
 
 def pane_summary(items: list[dict], maps: dict, thr: float, n_boot: int) -> dict:
     """Metrics for one set at the frozen threshold; 95% CI on pane recall (each image is its own cluster)."""
     recs = [pane_record(maps[it["name"]].astype(np.float32) / 255.0, it["panes"], thr) for it in items]
-    total = {k: sum(r[k] for r in recs) for k in recs[0]} if recs else {}
-    if not total:
+    if not recs:
         return {}
+    total = sum_records(recs)
     out = {**stats(total), **{k: total[k] for k in ("images", "panes", "intact")}}
     _, lo, hi = cluster_bootstrap(recs, [it["name"] for it in items], lambda s: stats(s)["pane_recall"], n=n_boot)
     out["pane_recall_ci"] = [lo, hi]

@@ -24,6 +24,7 @@ def image_record(score_map: np.ndarray, gts: list[Region], thr: float, slice_tag
         "tp": lenient.tp, "fp": lenient.fp, "fn": lenient.fn, "tp_pred": lenient.tp_pred,
         "tp_strict": strict.tp, "fp_strict": strict.fp, "fn_strict": strict.fn, "tp_pred_strict": strict.tp_pred,
         "inter": int(np.logical_and(pm, gm).sum()), "union": int(np.logical_or(pm, gm).sum()),
+        "pred_px": int(pm.sum()), "gt_px": int(gm.sum()), "px": h * w,
         f"images_{slice_tag}": 1, f"fp_{slice_tag}": lenient.fp,
     }
     if crack_label is not None:
@@ -65,6 +66,23 @@ def f1(s):
     return 0.0 if p + r == 0 else 2 * p * r / (p + r)
 
 
+# Pixel-level metrics, as glass-crack papers report them (#6: accuracy, P, R, F1, mIoU over crack + background).
+def px_precision(s): return div(s.get("inter", 0), s.get("pred_px", 0))
+def px_recall(s): return div(s.get("inter", 0), s.get("gt_px", 0))
+def px_f1(s): return div(2 * s.get("inter", 0), s.get("pred_px", 0) + s.get("gt_px", 0))
+
+
+def px_miou(s):
+    """Mean of defect IoU and background IoU."""
+    px, inter, union = s.get("px", 0), s.get("inter", 0), s.get("union", 0)
+    return (div(inter, union) + div(px - union, px - inter)) / 2 if px else float("nan")
+
+
+def px_accuracy(s):
+    px = s.get("px", 0)
+    return div(px - s.get("union", 0) + s.get("inter", 0), px)
+
+
 def crack_recall(s): return div(s.get("tp_crack", 0), s.get("gt_crack", 0))
 
 
@@ -85,7 +103,9 @@ STATS = {
     "fp100_unannotated": fp_per_100_slice("unannotated"), "fp100_negdefect": fp_per_100_slice("negdefect"),
     "strict_recall": strict_recall, "strict_precision": strict_precision, "cldice": cldice,
     "crack_recall": crack_recall,
+    "px_precision": px_precision, "px_recall": px_recall, "px_f1": px_f1, "px_miou": px_miou, "px_accuracy": px_accuracy,
 }
+PX_STATS = ("px_precision", "px_recall", "px_f1", "px_miou", "px_accuracy")
 CI_STATS = ("recall", "precision", "mask_iou", "fp100", "fp100_unannotated", "fp100_negdefect")
 
 

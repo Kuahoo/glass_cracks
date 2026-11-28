@@ -11,34 +11,22 @@ Re-running the same command resumes from last.pth. Checkpoint selection uses val
 """
 from __future__ import annotations
 
-import argparse
-import csv
 import json
 import math
-import os
-import random
 import time
-from pathlib import Path
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from glass_crack_models import paths
-from glass_crack_models.config import load_config
 from glass_crack_models.data.rasterize import image_paths
 from glass_crack_models.infer.predictors import torch_device
+from glass_crack_models.train.common import append_history, atomic_save, parser, seed_everything, setup
 from glass_crack_models.train.semseg_common import (DEFAULT_ARCH, DEFAULT_ENCODER, SegDataset, build_augment,
                                                     build_model, make_loss, train_images_and_weights)
 
 CLASSES = ["linear_defect"]
-
-
-def seed_everything(seed: int):
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
 
 
 def _cpu_byte_rng(state) -> torch.Tensor:
@@ -54,12 +42,6 @@ def restore_rng(cpu_state, generator: torch.Generator, sampler_state) -> None:
         generator.set_state(_cpu_byte_rng(sampler_state))
     except Exception as exc:  # noqa: BLE001 — resume should not die on RNG alone
         print(f"warning: could not restore RNG state ({exc}); continuing with fresh RNG")
-
-
-def atomic_save(obj, path: Path):
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    torch.save(obj, tmp)
-    os.replace(tmp, path)
 
 
 def lr_lambda(warmup: int, total: int):
@@ -91,33 +73,14 @@ def validate(model, loader, loss_fn, device, amp):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", required=True)
-    ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--weighting", default=None, help="Override config: all | balanced | no_augpairs")
-    ap.add_argument("--device", default=None)
-    ap.add_argument("--smoke", action="store_true", help="1 epoch on 16 train / 8 valid images at 320 px; eval on 12 images")
-    ap.add_argument("--epochs", type=int, default=None, help="Override config (and the smoke default of 1)")
-    ap.add_argument("--fresh", action="store_true", help="Ignore an existing last.pth")
-    ap.add_argument("--no-eval", action="store_true")
-    ap.add_argument("--workers", type=int, default=None, help="Override config DataLoader workers")
-    ap.add_argument("--compute-units", default="")
-    args = ap.parse_args(argv)
-
-    cfg = load_config(args.config)
+    args = parser(__doc__, "1 epoch on 16 train / 8 valid images at 320 px; eval on 12 images").parse_args(argv)
+    run = setup(args)
+    cfg, seed, name, run_dir = run.cfg, run.seed, run.name, run.dir
     cfg.setdefault("arch", DEFAULT_ARCH)  # any smp architecture / encoder name; see semseg_common.build_model
     cfg.setdefault("encoder", DEFAULT_ENCODER)
-    if args.seed is not None:
-        cfg["seed"] = args.seed
-    if args.weighting:
-        cfg["weighting"] = args.weighting
-    seed = int(cfg.get("seed", 0))
     seed_everything(seed)
     device = torch_device(args.device)
     amp = bool(cfg.get("amp", True)) and device.startswith("cuda")
-    name = f"{cfg['exp_id']}_s{seed}" + ("_smoke" if args.smoke else "")
-    run_dir = paths.out_root() / "runs" / name
-    run_dir.mkdir(parents=True, exist_ok=True)
     last_p, best_p, hist_p = run_dir / "last.pth", run_dir / "best.pth", run_dir / "history.csv"
 
     data_dir = paths.linear_dir()
@@ -203,25 +166,11 @@ def main(argv=None):
                      "rng_sampler": _cpu_byte_rng(g.get_state())}, last_p)
         row = {"epoch": epoch, "train_loss": round(float(np.mean(losses)), 5), "val_loss": round(val_loss, 5),
                "val_dice": round(dice, 5), "lr": lr, "seconds": round(time.time() - t0, 1)}
-        new = not hist_p.exists()
-        with hist_p.open("a", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(row))
-            if new:
-                w.writeheader()
-            w.writerow(row)
+        append_history(hist_p, row)
         print(f"epoch {epoch + 1}/{epochs} loss {row['train_loss']:.4f} val_loss {val_loss:.4f} "
               f"val_dice {dice:.4f}{' *' if improved else ''} ({row['seconds']}s)", flush=True)
 
-    if args.no_eval:
-        return
-    from glass_crack_models.eval import run_eval
-    ev = ["--checkpoint", str(best_p), "--exp-id", cfg["exp_id"], "--seed", str(seed),
-          "--task", f"{cfg['arch']}-{cfg['encoder']}-{cfg.get('loss', 'bce_dice')}",
-          "--pretrain", cfg.get("pretrain", ""), "--weighting", cfg.get("weighting", ""),
-          "--compute-units", args.compute_units, "--notes", cfg.get("notes", ""), "--device", device]
-    if args.smoke:
-        ev += ["--limit", "12", "--bootstrap", "200", "--out", str(paths.out_root() / "evals" / name)]
-    run_eval.main(ev)
+    run.evaluate(best_p, f"{cfg['arch']}-{cfg['encoder']}-{cfg.get('loss', 'bce_dice')}", device=device)
 
 
 if __name__ == "__main__":

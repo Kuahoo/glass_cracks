@@ -9,8 +9,9 @@ Each entry now has a **Check** line. The original list was machine-generated, so
 | Status | Entries |
 |---|---|
 | ✅ Verified (20) | 2, 3, 5, 6, 7*, 18, 19, 21, 22*, 23, 24, 25, 26, 29, 32, 33, 40, 44, 45, 46 |
-| ⚠️ Not verified (24) | 1, 4, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 20, 27, 28, 30, 31, 35, 36, 37, 38, 39, 41, 43 |
+| ⚠️ Not verified (22) | 1, 4, 9, 10, 11, 13, 14, 15, 16, 17, 20, 27, 28, 30, 31, 35, 36, 37, 38, 39, 41, 43 |
 | ❌ Wrong title/venue, replaced (2) | 34 → 34a, 42 → 42a |
+| ❌ Wrong DOI, do not cite (2, found 2026-11-28) | 8, 12 |
 
 \* DOI corrected. Entries 47–64 are new: the models, datasets and methods this project already uses but did not cite, plus recent work found during the review. All new entries were verified.
 
@@ -30,12 +31,12 @@ Each entry now has a **Check** line. The original list was machine-generated, so
 - **Journal:** *Engineering Structures*
 - **Summary:** Develops a vision-based framework for assessing scratched glass panels and relating visible defects to structural safety performance. Uses a two-stage pipeline (Mask R-CNN panel localization followed by DeepLabV3+ defect segmentation) coupled with fracture mechanics. Important for moving beyond defect detection toward engineering significance.
 - **Link:** https://doi.org/10.1016/j.engstruct.2025.121822
-- **Check:** ✅ Verified: title found at the publisher or an index (Nov 2026).
+- **Check:** ✅ Title verified. ⚠️ Method not confirmed (2026-11-28): the abstract describes wind-induced force and residual-strength models fed by scratch depth and distribution. No source confirms the Mask R-CNN + DeepLabV3+ pipeline in the summary above, so do not cite it for that.
 
 ### 3. An Improved YOLOv10 Algorithm for Automated Damage Detection of Glass Curtain-Walls in High-Rise Buildings
 - **Year:** 2025
 - **Journal:** *Journal of Building Engineering*
-- **Summary:** Applies an improved YOLOv10 detector to glass curtain wall damage using imagery collected from hundreds of buildings. A strong direct baseline for automated high-rise glass inspection.
+- **Summary:** Applies an improved YOLOv10 detector to glass curtain wall damage using imagery collected from hundreds of buildings. A strong direct baseline for automated high-rise glass inspection. Per a citing paper, the changes are a VanillaNet backbone, BiFPN neck, Inner-CIoU loss and an extra P2 head; classes are glass crack, sealant failure and bubble, from 300+ buildings. Its mAP/P/R were not found, and neither code nor data is public.
 - **Link:** https://doi.org/10.1016/j.jobe.2025.111812
 - **Check:** ✅ Verified: title found at the publisher or an index (Nov 2026).
 
@@ -56,7 +57,7 @@ Each entry now has a **Check** line. The original list was machine-generated, so
 ### 6. An Iterative Up-Sampling Convolutional Neural Network for Glass Curtain Crack Detection Using Unmanned Aerial Vehicles
 - **Year:** 2024
 - **Journal:** *Journal of Building Engineering*
-- **Summary:** One of the most directly relevant papers for UAV glass crack segmentation. Introduces a glass-curtain-crack dataset and a CNN-based iterative up-sampling segmentation method for UAV imagery.
+- **Summary:** One of the most directly relevant papers for UAV glass crack segmentation. Introduces a glass-curtain-crack dataset and a CNN-based iterative up-sampling segmentation method for UAV imagery (ResNet backbone, region proposals + RoIAlign, iterative up-sampling mask head). Reports accuracy 99.89%, precision 91.1%, recall 72.1%, F1 79.7%, mIoU 78.7% against SOLO, Swin, Mask R-CNN and ConvNeXt V2. Neither code nor data is public. Reproduced as E12 in plan V6.
 - **Link:** https://doi.org/10.1016/j.jobe.2024.110814
 - **Check:** ✅ Verified: title found at the publisher or an index (Nov 2026).
 
@@ -72,7 +73,7 @@ Each entry now has a **Check** line. The original list was machine-generated, so
 - **Journal:** *Advanced Engineering Informatics*
 - **Summary:** Introduces a 12,188-image glass breakage benchmark dataset (GLASS-12K) covering major curtain-wall failure modes (thermal breakage, nickel sulfide spontaneous breakage, impact, and edge cracking) alongside GB-SegNet, a dynamic region attention segmenter tailored for transparent glass fractures.
 - **Link:** https://doi.org/10.1016/j.aei.2024.102776
-- **Check:** ⚠️ Not verified: no publisher or index record found by search. Open the link and confirm the title before citing.
+- **Check:** ❌ Wrong DOI (2026-11-28): 10.1016/j.aei.2024.102776 is an unrelated fault-diagnosis paper (Lin et al.). No record of GLASS-12K or GB-SegNet found. Do not cite.
 
 ### 9. A Novel Real-Time Processing Framework for Automated Facade Window Mapping and Spontaneous Glass Breakage Identification in High-Rise Curtain Walls
 - **Year:** 2026
@@ -101,7 +102,7 @@ Each entry now has a **Check** line. The original list was machine-generated, so
 - **Journal:** *Infrastructures*
 - **Summary:** Demonstrates UAV-based high-rise glass curtain wall defect detection using an enhanced YOLOv8 detector, analyzing false-positive challenges caused by window mullions, structural seams, and sky reflections.
 - **Link:** https://doi.org/10.3390/infrastructures10020031
-- **Check:** ⚠️ Not verified: no publisher or index record found by search. Open the link and confirm the title before citing.
+- **Check:** ❌ Wrong DOI (2026-11-28): Infrastructures 10(2):31 is an unrelated rollover-crash paper. No record of this title found. Do not cite.
 
 ### 13. Research on Real-Time Automated Recognition Method for Multi-Class Complex Conditions of Glass Curtain Walls Using Improved YOLOv8s
 - **Year:** 2025

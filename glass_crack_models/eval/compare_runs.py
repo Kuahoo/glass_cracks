@@ -23,6 +23,7 @@ import math
 from pathlib import Path
 
 from glass_crack_models import paths
+from glass_crack_models.eval.metrics import PX_STATS
 from glass_crack_models.eval.panes import METRICS as PANE_METRICS, PANE_SETS
 from glass_crack_models.protocol import AGDD_VIEWS
 
@@ -65,7 +66,7 @@ def run_metrics(summary: dict, precisions: list[float]) -> dict:
     out = {"run": f"{meta['exp_id']}_s{meta['seed']}", "exp_id": meta["exp_id"], "seed": meta["seed"],
            "threshold": meta.get("threshold")}
     test = summary.get("test", {})
-    for k in ("recall", "precision", "fp100", "mask_iou", "cldice"):
+    for k in ("recall", "precision", "fp100", "mask_iou", "cldice", "f1", "strict_precision", "strict_recall", *PX_STATS):
         out[f"test_{k}@op"] = test.get(k, float("nan"))
     for split, key in SPLIT_SWEEPS.items():
         rows = sweeps.get(key)
@@ -152,6 +153,12 @@ def markdown(agg: dict, precisions: list[float]) -> str:
                       (f"panes_{name}_outside_fp100", f"{name} outside FP/100", 1),
                       (f"panes_{name}_intact_alarm", f"{name} intact alarm", 3)]
 
+    paper_cols = [("test_precision@op", "Region P", 3), ("test_recall@op", "Region R", 3), ("test_f1@op", "Region F1", 3),
+                  ("test_strict_precision@op", "Strict P", 3), ("test_strict_recall@op", "Strict R", 3),
+                  ("test_px_precision@op", "Pixel P", 3), ("test_px_recall@op", "Pixel R", 3), ("test_px_f1@op", "Pixel F1", 3),
+                  ("test_mask_iou@op", "Defect IoU", 3), ("test_px_miou@op", "mIoU (defect + bg)", 3),
+                  ("test_px_accuracy@op", "Pixel accuracy", 4)]
+
     missing = (float("nan"), float("nan"), 0)
 
     def table(cols):
@@ -164,7 +171,9 @@ def markdown(agg: dict, precisions: list[float]) -> str:
     return ("## Merged test, threshold-free (mean ± SD over seeds)\n\n" + table(test_cols) +
             "\n\n## External sets at the frozen threshold (AGDD per view; pair recall not reported)\n\n" + table(agdd_cols) +
             "\n\n## Curtain-wall panes at the frozen threshold (plan V5; external, never used for selection)\n\n" +
-            table(pane_cols) + "\n")
+            table(pane_cols) +
+            "\n\n## Paper-style metrics on merged test at the frozen threshold (compare with literature #6)\n\n" +
+            table(paper_cols) + "\n")
 
 
 def write_csv(rows: list[dict], path: Path):
