@@ -98,6 +98,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     src, dst = paths.merged_dir(""), paths.merged_dir(args.version)
+    missing = [str(src / s / "images") for s in SPLITS if not (src / s / "images").is_dir()]
+    if missing:
+        raise SystemExit(f"source dataset not found: {', '.join(missing)}\n"
+                         f"DATA_ROOT is {paths.data_root()}; on TIDE run `source scripts/tide/env.sh` first.")
     decisions = read_decisions(args.decisions)
     redraws = read_redraws(args.redraws)
     counts = Counter(r["verdict"] for rows in decisions.values() for r in rows)
