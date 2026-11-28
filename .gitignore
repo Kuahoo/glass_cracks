@@ -101,6 +101,7 @@ scripts/label_audit_sheet.py
 scripts/preprocess.py
 scripts/preprocess_params.json
 scripts/review_ui.py
+scripts/verdict_ui.py
 server.md
 tests/
 
