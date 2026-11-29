@@ -21,7 +21,8 @@ from glass_crack_models.eval.metrics import div, sum_records
 from glass_crack_models.eval.regions import extract_regions, union_mask
 from glass_crack_models.protocol import MIN_REGION_PX, spread
 
-PANE_SETS = {"curtainwall": "extras/curtainwall_test/test", "broken_pane": "extras/broken_pane/test"}
+PANE_SETS = {"curtainwall": "extras/curtainwall_test/test", "broken_pane": "extras/broken_pane/test",
+             "curtainwall_tzb": "extras/curtainwall_tzb/test"}  # tiaozhanbei (plan V7); skipped until built
 METRICS = ("pane_recall", "outside_fp100", "intact_alarm")
 
 
