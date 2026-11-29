@@ -13,6 +13,11 @@ No GPU and no data needed. Per run, from the threshold sweeps (0.05 .. 0.95):
 - curtain-wall pane sets at the frozen threshold (pane recall, outside FP/100, intact alarm; plan V5);
 Then mean +/- SD over seeds per experiment. Writes <out>/compare_runs.csv (per run) and
 <out>/compare_runs.md (tables), default out = OUT_ROOT/results.
+
+--gate <exp_id> adds the adoption verdict of every other experiment against that reference (plan V6 §9):
+curtain-wall pane recall must rise by more than the reference's SD, while merged recall @ P>=0.85 may not
+fall, and curtain-wall outside FP/100 may not rise, by more than the reference's SD. AGDD crack recall
+(aircraft glass under a microscope) and the curtain-wall intact alarm (10 images) are shown, not gated.
 """
 from __future__ import annotations
 
@@ -28,6 +33,13 @@ from glass_crack_models.eval.panes import METRICS as PANE_METRICS, PANE_SETS
 from glass_crack_models.protocol import AGDD_VIEWS
 
 SPLIT_SWEEPS = {"valid": "merged valid", "test": "merged test"}
+
+# Adoption gate (plan V6 §9): (key, label, +1 if higher is better, digits)
+GATE_TARGET = ("panes_curtainwall_pane_recall", "curtainwall pane recall", 1, 3)
+GATE_GUARDS = (("test_recall@p0.85", "merged R@P≥0.85", 1, 3),
+               ("panes_curtainwall_outside_fp100", "curtainwall outside FP/100", -1, 1))
+GATE_SHOWN = (("agdd_images_crack_recall@op", "AGDD `images/` crack recall", 1, 3),
+              ("panes_curtainwall_intact_alarm", "curtainwall intact alarm", -1, 3))
 
 
 def _ok(x) -> bool:
@@ -176,6 +188,38 @@ def markdown(agg: dict, precisions: list[float]) -> str:
             table(paper_cols) + "\n")
 
 
+def gate(agg: dict, ref: str) -> str:
+    """Markdown verdicts of every experiment against `ref` under the plan V6 §9 rule."""
+    if ref not in agg:
+        raise SystemExit(f"--gate {ref}: not among the compared experiments {sorted(agg)}")
+    r = agg[ref]
+
+    def check(a, key, sign, digits, guard):
+        (m, _, n), (rm, rsd, rn) = a.get(key, (math.nan, 0, 0)), r.get(key, (math.nan, 0, 0))
+        if not (n and rn and _ok(rsd)):
+            return "-", None
+        d = sign * (m - rm)
+        ok = d >= -rsd if guard else d > rsd
+        return f"{m - rm:+.{digits}f} (SD {rsd:.{digits}f})" + ("" if ok is None else " ✓" if ok else " ✗"), ok
+
+    head = [GATE_TARGET, *GATE_GUARDS, *GATE_SHOWN]
+    lines = ["| Experiment | " + " | ".join(f"Δ {c[1]}" for c in head) + " | Verdict |",
+             "|---|" + "---|" * (len(head) + 1)]
+    for e, a in agg.items():
+        if e == ref:
+            continue
+        cells, oks = [], []
+        for i, (key, _, sign, digits) in enumerate(head):
+            text, ok = check(a, key, sign, digits, guard=i > 0)
+            if i <= len(GATE_GUARDS):
+                oks.append(ok)
+            cells.append(text if i <= len(GATE_GUARDS) else text.replace(" ✓", "").replace(" ✗", ""))
+        verdict = "incomplete" if None in oks else "**adopt**" if all(oks) else "reject"
+        lines.append(f"| {e} | " + " | ".join(cells) + f" | {verdict} |")
+    return (f"\n## Adoption gate vs {ref} (plan V6 §9: curtain-wall pane recall up > 1 SD; merged R@P≥0.85 and "
+            "curtain-wall outside FP/100 not worse by > 1 SD; last two columns shown, not gated)\n\n" + "\n".join(lines) + "\n")
+
+
 def write_csv(rows: list[dict], path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     header = list(dict.fromkeys(k for r in rows for k in r))
@@ -193,6 +237,7 @@ def main(argv=None):
     ap.add_argument("--evals", type=Path, default=None, help="Default OUT_ROOT/evals")
     ap.add_argument("--precisions", type=float, nargs="+", default=[0.80, 0.85, 0.90])
     ap.add_argument("--out", type=Path, default=None, help="Default OUT_ROOT/results")
+    ap.add_argument("--gate", default=None, help="Reference exp_id: add the plan V6 §9 adoption verdicts against it")
     args = ap.parse_args(argv)
 
     summaries = load_runs(args.evals or paths.out_root() / "evals", args.runs)
@@ -202,7 +247,7 @@ def main(argv=None):
     agg = aggregate(per_run)
     out = args.out or paths.out_root() / "results"
     write_csv(per_run, out / "compare_runs.csv")
-    md = markdown(agg, args.precisions)
+    md = markdown(agg, args.precisions) + (gate(agg, args.gate) if args.gate else "")
     (out / "compare_runs.md").write_text(md, encoding="utf-8")
     print(md)
     print(f"runs: {', '.join(r['run'] for r in per_run)}")

@@ -269,6 +269,25 @@ class CompareRunsTests(unittest.TestCase):
         self.assertEqual(n, 2)
         self.assertEqual(agg["E3"]["x"][2], 1)
 
+    def test_gate_plan_v6_rule(self):
+        """E13-like run adopted; a looser model rejected by the guards; AGDD never decides; missing data incomplete."""
+        from glass_crack_models.eval import compare_runs as C
+
+        def exp(pane, r85, fp, agdd):
+            return {"panes_curtainwall_pane_recall": (pane, 0.022, 3), "test_recall@p0.85": (r85, 0.012, 3),
+                    "panes_curtainwall_outside_fp100": (fp, 2.0, 3), "agdd_images_crack_recall@op": (agdd, 0.08, 3)}
+        agg = {"E7": exp(0.068, 0.860, 6.8, 0.598), "E13": exp(0.113, 0.876, 4.7, 0.379),
+               "E12": exp(0.286, 0.0, 50.4, 0.425), "E9": exp(0.058, 0.869, 7.1, 0.293),
+               "X": {"panes_curtainwall_pane_recall": (0.2, 0.01, 3)}}
+        rows = {ln.split(" | ")[0].strip("| "): ln for ln in C.gate(agg, "E7").splitlines() if ln.startswith("| E") or ln.startswith("| X")}
+        self.assertTrue(rows["E13"].endswith("**adopt** |"))
+        self.assertTrue(rows["E12"].endswith("reject |"))
+        self.assertTrue(rows["E9"].endswith("reject |"))
+        self.assertTrue(rows["X"].endswith("incomplete |"))
+        self.assertNotIn("E7 |", "\n".join(rows))
+        with self.assertRaises(SystemExit):
+            C.gate(agg, "E99")
+
 
 class ResultsCsvTests(unittest.TestCase):
     def test_reevaluation_replaces_row(self):

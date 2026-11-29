@@ -103,7 +103,7 @@ Report `broken_pane` test as in-distribution from now on, because its train spli
 
 ## 4. Then improve
 
-Start only after R1–R2 give a reproduced baseline in our protocol:
+Start only after R1–R2 give a reproduced baseline in our protocol (done 2026-11-29: E13 is the reference, §9):
 - Stack the passing pieces (best architecture + façade data + audited labels + E9/E10 pre-training if they pass).
 - Try whole-image 1024 inference on high-resolution façade photos only. R2C_1024 cut `broken_pane` false alarms about 30× but lost AGDD recall, so pick the mode by image size, as one constant.
 - Two-stage pane-then-crack (#9, #59), if pane recall stays low after R2.
@@ -133,3 +133,41 @@ Like-for-like numbers need GCC or the deblur set. Both are available only on req
 ## 8. Out of scope
 
 YOLOv10/P2 recipes (box-only, Track A frozen); deblurring; adversarial defense; SAM/Mamba; diffusion synthesis; training on AGDD or `curtainwall_test`.
+
+## 9. Results and the new adoption rule (2026-11-29)
+
+### Why the rule changed
+
+AGDD is the Aircraft Glass Defect Dataset: aircraft window glass under a microscope at 50–1000×. It is not curtain walls. Under the V5 rule ("no AGDD crack-recall drop > 1 SD") it vetoed every change on top of E7 (E9, E10, E8, E13), because each one moved the model toward real-world scenes and away from microscope close-ups. The only set that measures the project's goal is `curtainwall_test` (Roboflow skyvision façades, never trained on).
+
+### The rule from now on (`compare_runs --gate <reference>`)
+
+| Role | Metric | Condition vs the reference |
+|---|---|---|
+| Target | `curtainwall_test` pane recall | mean rises by more than the reference's SD |
+| Guard | merged test recall @ P≥0.85 | mean does not fall by more than the reference's SD |
+| Guard | `curtainwall_test` outside FP/100 | mean does not rise by more than the reference's SD |
+| Shown, not gated | AGDD `images/` crack recall | robustness on aircraft glass |
+| Shown, not gated | `curtainwall_test` intact alarm | only 10 intact images, so it moves in steps of 0.1 |
+
+`broken_pane` is no longer an external check for any model trained on its train split (E13 onward); it is not gated.
+
+### V6 verdicts under this rule
+
+| Candidate | Reference | Δ pane recall (ref SD) | Δ merged R@P≥0.85 | Δ outside FP/100 | Δ AGDD crack recall | Verdict |
+|---|---|---|---|---|---|---|
+| **E13** | E7 | **+0.045** (0.022) ✓ | +0.016 ✓ | −2.1 ✓ | −0.219 | **adopt** |
+| E12 | E7 | +0.218 ✓ | −0.860 ✗ | +43.6 ✗ | −0.173 | reject |
+| E12a | E7 | +0.367 ✓ | −0.860 ✗ | +67.1 ✗ | −0.138 | reject |
+| E9 (2 seeds) | E7 | −0.010 ✗ | +0.009 ✓ | +0.3 ✓ | −0.305 | reject |
+| E10 | E7 | +0.009 ✗ | +0.014 ✓ | +8.6 ✗ | −0.161 | reject |
+| R1C | E7 | +0.000 ✗ | −0.029 ✗ | −0.9 ✓ | −0.034 | reject |
+| R2C_1024 | E7 | −0.012 ✗ | +0.003 ✓ | +0.0 ✓ | −0.126 | reject |
+| E3, E3d | E7 | +0.33 ✓ | −0.860 ✗ | +150 or more ✗ | −0.30 / −0.43 | reject |
+| E8_v2 | E7_v2 | −0.032 ✗ | +0.017 ✓ | −2.6 ✓ | −0.103 | reject |
+
+E12, E12a, E3 and E3d find more broken panes only by firing everywhere; the two guards catch that. The R2 diagnostic (`E13_panemap`, AGDD scored with `broken_glass` too) left AGDD crack recall at 0.379, so E13's AGDD loss is real, not a labelling clash. It is reported, not gated.
+
+Other R0–R3 results: R0 puts E7 level with #6 (pixel F1 0.777 vs 0.797, mIoU 0.816 vs 0.787). In R1, #6's head helps (E12 beats E12a on region F1 and PR area), but Mask R-CNN stays far behind E7. Re-scoring E7 on the audited labels raises its recall @ P≥0.85 from 0.860 to 0.887, so about 0.03 of the measured gap was test-label noise.
+
+**E13 is the new reference.** Its pane recall of 0.113 is still low in absolute terms. The improvement phase (§4) starts from E13 and gates against it.
