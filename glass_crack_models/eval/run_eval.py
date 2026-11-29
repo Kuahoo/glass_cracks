@@ -19,6 +19,9 @@ Resolution ablation (plan v4, M1) on a frozen checkpoint, no retraining:
 Scores are resized back to native size before matching. Use a distinct --exp-id per variant
 (e.g. --exp-id R1), so evals/<exp_id>_s<seed>/ and the results.csv row stay separate.
 
+AGDD class diagnostic (plan V6 R2): --agdd-class pane scores AGDD with linear defects OR broken_glass, to tell
+a crack labelled broken_glass from a missed crack. Use a distinct --exp-id (e.g. E13_panemap) and --skip-panes.
+
 Re-scoring a finished run (e.g. to add the pane sets): pass the same --exp-id/--seed/--checkpoint plus
 --reuse-cache. Only uncached sets are predicted, and task/pretrain/weighting/notes default to the old run's.
 """
@@ -363,6 +366,8 @@ def run(args) -> dict:
             if not getattr(args, k):
                 setattr(args, k, meta_old.get(k) or getattr(args, k))
     predictor = load_predictor(ck, args.device)
+    if args.agdd_class != CLS and args.agdd_class not in predictor.eval_classes:
+        raise SystemExit(f"--agdd-class {args.agdd_class}: model has only {predictor.eval_classes}")
     ck_sha = paths.file_sha256(ck)
     infer = make_infer(predictor, args.imgsz, args.whole)
     cache_key = ck_sha + (f":{args.imgsz}:{'whole' if args.whole else 'tiles'}" if args.imgsz or args.whole else "")
@@ -382,7 +387,7 @@ def run(args) -> dict:
               "valid_precision": op["precision"], "exp_id": args.exp_id, "seed": args.seed, "checkpoint": str(ck),
               "checkpoint_sha256": ck_sha, "note": op.get("note", ""), "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     (out / "operating_point.json").write_text(json.dumps(op_doc, indent=1))
-    if not args.limit and not (args.imgsz or args.whole):  # ablation variants never overwrite the run's threshold
+    if not args.limit and not (args.imgsz or args.whole or args.agdd_class != CLS):  # variants keep the run's threshold
         (ck.parent / "operating_point.json").write_text(json.dumps(op_doc, indent=1))
     print(f"[valid] frozen threshold {thr:.2f} (F1 {op['f1']:.3f})", flush=True)
     res["valid"] = seg_summary(valid, vmaps, thr, n_boot)
@@ -401,7 +406,9 @@ def run(args) -> dict:
     if images:
         print("[agdd] predicting", flush=True)
         lst = [(f"{v}/{img.key}", p) for img in images for v, p in img.views.items()]
-        amaps = predict_maps(infer, lst, out / "cache" / "agdd.npz", cache_key, args.reuse_cache)
+        agdd_infer = infer if args.agdd_class == CLS else make_infer(predictor, args.imgsz, args.whole, args.agdd_class)
+        amaps = predict_maps(agdd_infer, lst, out / "cache" / "agdd.npz",
+                             cache_key + ("" if args.agdd_class == CLS else f":{args.agdd_class}"), args.reuse_cache)
         res["agdd"] = agdd_summary(images, amaps, thr, n_boot)
         asw = agdd_sweep(images, amaps)
         for v in agdd_eval.AGDD_VIEWS:
@@ -479,6 +486,8 @@ def build_parser():
     ap.add_argument("--imgsz", type=int, default=None, help="M1 ablation: resize so the long side is N px first")
     ap.add_argument("--whole", action="store_true", help="M1 ablation: one pass per image instead of 640 px tiles")
     ap.add_argument("--skip-agdd", action="store_true")
+    ap.add_argument("--agdd-class", default=CLS, help="Score map for AGDD: linear_defect (default) or pane "
+                                                      "(also counts broken_glass; plan V6 R2 diagnostic)")
     ap.add_argument("--skip-panes", action="store_true", help="Skip the curtain-wall pane-level sets (plan V5, 2.1)")
     ap.add_argument("--no-map", action="store_true", help="Skip Ultralytics mask mAP50 (Track A)")
     return ap

@@ -61,6 +61,19 @@ class TileFacadeTests(unittest.TestCase):
         self.assertEqual(make_infer(Fake())(img).max(), 0)
         self.assertEqual(make_infer(Fake(), cls="pane")(img).min(), 1)
 
+    def test_agdd_class_pane_needs_a_broken_glass_model(self):
+        from unittest.mock import MagicMock, patch
+
+        from glass_crack_models.eval import run_eval
+        self.assertEqual(run_eval.build_parser().parse_args(["--checkpoint", "x", "--exp-id", "E"]).agdd_class,
+                         "linear_defect")
+        four_class = MagicMock(eval_classes=["linear_defect", "crack"])
+        with tempfile.TemporaryDirectory() as td, patch.object(run_eval, "load_predictor", return_value=four_class):
+            args = run_eval.build_parser().parse_args(["--checkpoint", str(Path(td) / "ck.pth"), "--exp-id", "E7_panemap",
+                                                       "--out", td, "--agdd-class", "pane"])
+            with self.assertRaisesRegex(SystemExit, "model has only"):
+                run_eval.run(args)
+
 
 if __name__ == "__main__":
     unittest.main()
