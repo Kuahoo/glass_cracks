@@ -78,15 +78,15 @@ torchvision's `maskrcnn_loss` sizes mask targets from the predictor's output, so
 
 This copies the shared practice of #3, #6 and #9. It also covers the hard-negative run E11 that V5 §8 triggered, because `broken_pane` brings 121 intact façades with it.
 
-**Data:** tile the 5184×3888 `broken_pane` train and valid images. Use `data/tile_cubit.py` with a new `--src` folder and its existing 1024 → 640 and 640 windows; drop the CR1-only filter when `--src` is given. Smaller images are copied as they are. Their class becomes **4 = `broken_glass`**, appended to the glass names, so classes 0–3 keep their ids.
+**Data:** tile the `broken_pane` train images (valid is not needed: checkpoint selection stays on glass valid). Use `data/tile_cubit.py` with `--src` and its existing 1024 → 640 and 640 windows; with `--src` every image and class is tiled. A window larger than the photo is skipped, and a photo smaller than every window becomes one tile that is always kept (an intact façade photo is a whole negative). Use `--neg-frac 0.05`: on the laptop copy this gives 1,255 tiles (548 with broken glass), about the size of the glass train list; the default 0.3 gives 4,626, 88% crack-free. Their class becomes **4 = `broken_glass`**, appended to the glass names, so classes 0–3 keep their ids.
 
-**Code** (`train/train_rfdetr.py`): add a config key `extra_data: [{data: <yaml>, class_offset: 4, repeat: k}]`. Each entry's train images are added to the glass train list with their label ids shifted. Port the `train_yolo` hard-negative helper only if this key cannot express it; it should be able to.
+**Code** (`train/train_rfdetr.py`): add a config key `extra_data: [{data: <yaml>, repeat: k, subsample: n}]`. Each entry's train images are added to the glass train list; its names are appended to the glass names and its label ids shifted by the number of names before it (so no offset to keep in sync). Port the `train_yolo` hard-negative helper only if this key cannot express it; it should be able to.
 
 **Eval:** `run_eval` keeps scoring cracks as before. `broken_glass` predictions count only in the pane metrics. Map class 4 into the pane score map and out of the crack score map, using one entry in `eval_class_sources`.
 
 **Config:** `e13_rfdetr_facade.yaml`, which bases on the winning recipe (E7, or E12 if it passed) and adds `extra_data` for `broken_pane` with `repeat: 1`.
 
-**Tests:** `extra_data` shifts label ids and adds the images. The tiler run on one synthetic large image writes clipped polygons.
+**Tests:** `extra_data` shifts label ids and adds the images. The tiler run on one synthetic large image writes clipped polygons. Implemented 2026-11-28; run from `tide_v6` §6.
 
 **Gate:** adopt if all of these hold:
 - `curtainwall_test` pane recall rises by more than 1 SD. This set comes from another source (skyvision) and is never trained on.

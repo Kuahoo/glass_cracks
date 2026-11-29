@@ -1,0 +1,9 @@
+# E13 (plan V6, R2): the E7 recipe plus the tiled broken_pane train photos as class 4 `broken_glass`.
+# Build the tiles first (tide_v6 §7a). Glass classes 0-3 keep their ids; `broken_glass` counts only in the
+# curtain-wall pane metrics. Point `base:` at e12_maskrcnn_iterup.yaml's recipe only if E12 had passed (it did not).
+base: e7_rfdetr_seg.yaml
+exp_id: E13
+extra_data:
+  - data: ${DATA_ROOT}/extras/broken_pane_tiles/data.yaml
+    repeat: 1
+notes: "E7 + tiled broken_pane train (class 4 broken_glass)"

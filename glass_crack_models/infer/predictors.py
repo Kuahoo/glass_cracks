@@ -4,7 +4,8 @@ Track A (YOLO-seg): score = max over detections of (confidence x mask), per eval
 Track B (smp): score = sigmoid probability.
 Track C (RF-DETR) and Track D (Mask R-CNN): score = max over instances of (confidence x binary mask).
 Evaluated classes: `linear_defect` always (for 4-class models: crack OR scratch), plus `crack` when the
-model has a separate crack class.
+model has a separate crack class, plus `pane` (linear defects OR broken_glass) when the model has the
+plan V6 R2 `broken_glass` class. Only the curtain-wall pane metrics read `pane`.
 """
 from __future__ import annotations
 
@@ -16,12 +17,17 @@ import numpy as np
 import torch
 
 
+PANE_CLASS = "broken_glass"
+
+
 def eval_class_sources(class_names: list[str]) -> dict[str, list[int]]:
     idx = {n: i for i, n in enumerate(class_names)}
     if "linear_defect" in idx:
         return {"linear_defect": [idx["linear_defect"]]}
     if "crack" in idx:
         out = {"linear_defect": [idx[n] for n in ("crack", "scratch") if n in idx], "crack": [idx["crack"]]}
+        if PANE_CLASS in idx:
+            out["pane"] = out["linear_defect"] + [idx[PANE_CLASS]]
         return out
     raise ValueError(f"model classes {class_names} have neither linear_defect nor crack")
 

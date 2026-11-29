@@ -18,11 +18,15 @@ Optional config keys (plan V5, Workstream 1; names as in train_yolo):
   eval:               false to skip run_eval (pretraining runs, whose classes differ from the glass set)
   checkpoint_interval: epochs between 570 MB archive checkpoints (default: one, at the end); last.ckpt is kept every epoch
   labels:             glass-core label version (E8: v2 = audited copy); sets GLASS_LABELS for training and scoring
+  extra_data:         list of {data: <data.yaml>, repeat: k, subsample: n} whose train images join the train split
+                      (plan V6 R2). Their class names are appended after the glass names and their label ids shifted
+                      to match, so classes 0-3 keep their ids. Valid stays glass only.
 """
 from __future__ import annotations
 
 import json
 import shutil
+import zipfile
 from collections import Counter
 from pathlib import Path
 
@@ -47,6 +51,13 @@ def variant_class(name: str):
     return getattr(rfdetr, VARIANTS[key])
 
 
+def shift_labels(text: str, offset: int) -> str:
+    """YOLO label lines with every class id raised by `offset`."""
+    if not offset:
+        return text
+    return "".join(f"{int(c) + offset} {rest}\n" for c, _, rest in (ln.partition(" ") for ln in text.splitlines()) if c)
+
+
 def build_dataset(cfg: dict, out: Path, smoke: bool = False) -> Path:
     """YOLO folder for RF-DETR: <out>/{train,valid}/{images,labels} + data.yaml (hard links, copies as fallback)."""
     train, valid, names = sources(cfg)
@@ -54,21 +65,28 @@ def build_dataset(cfg: dict, out: Path, smoke: bool = False) -> Path:
         train = spread(train, int(cfg["subsample"]))
     if smoke:
         train, valid = spread(sorted(set(train)), SMOKE_TRAIN), spread(valid, SMOKE_VALID)
+    train = [(img, 0) for img in train]
+    for extra in cfg.get("extra_data") or []:
+        imgs, _, extra_names = sources({"data": extra["data"]})
+        if extra.get("subsample") or smoke:
+            imgs = spread(imgs, SMOKE_TRAIN // 2 if smoke else int(extra["subsample"]))
+        train += [(img, len(names)) for img in imgs] * int(extra.get("repeat", 1))
+        names = names + extra_names
     shutil.rmtree(out, ignore_errors=True)
-    for split, imgs in (("train", train), ("valid", valid)):
+    for split, entries in (("train", train), ("valid", [(img, 0) for img in valid])):
         (out / split / "images").mkdir(parents=True)
         (out / split / "labels").mkdir(parents=True)
         seen = Counter()
-        for img in imgs:
+        for img, offset in entries:
             k = seen[img.name]
             seen[img.name] += 1
             stem = img.stem + (f"_w{k}" if k else "")  # a repeat needs its own file name
             _link_or_copy(img, out / split / "images" / (stem + img.suffix))
             lbl = label_for(img)
-            (out / split / "labels" / (stem + ".txt")).write_text(lbl.read_text() if lbl.exists() else "")
+            (out / split / "labels" / (stem + ".txt")).write_text(shift_labels(lbl.read_text(), offset) if lbl.exists() else "")
     (out / "data.yaml").write_text(yaml.safe_dump({"train": "train/images", "val": "valid/images",
                                                    "nc": len(names), "names": names}))
-    print(f"dataset: {len(train)} train entries ({len(set(train))} images), {len(valid)} valid -> {out}")
+    print(f"dataset: {len(train)} train entries ({len(set(train))} images), {len(valid)} valid, classes {names} -> {out}")
     return out
 
 
@@ -82,6 +100,9 @@ def main(argv=None):
     if args.fresh:
         for f in (last, done, *(run_dir / b for b in BEST)):
             f.unlink(missing_ok=True)
+    if last.exists() and not zipfile.is_zipfile(last):  # truncated write (disk full, killed job): start over
+        last.replace(last.with_suffix(".ckpt.corrupt"))
+        print(f"{name}: {last.name} is truncated; moved to {last.name}.corrupt and starting this run over")
 
     if done.exists():
         print(f"{name}: training already finished ({done})")

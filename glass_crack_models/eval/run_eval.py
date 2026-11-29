@@ -81,14 +81,14 @@ def manifest_groups(ds: Path) -> dict[str, str]:
 
 # ---- prediction cache -----------------------------------------------------------------------------
 
-def make_infer(predictor, imgsz: int | None = None, whole: bool = False):
-    """RGB image -> linear_defect score map at native size. Default: native resolution, 640 px tiles."""
+def make_infer(predictor, imgsz: int | None = None, whole: bool = False, cls: str = CLS):
+    """RGB image -> `cls` score map at native size. Default: native resolution, 640 px tiles."""
     def infer(img: np.ndarray) -> np.ndarray:
         h, w = img.shape[:2]
         if imgsz:
             s = imgsz / max(h, w)
             img = cv2.resize(img, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
-        m = predictor.predict_batch([img])[0][CLS] if whole else predict_tiled(predictor, img)[CLS]
+        m = predictor.predict_batch([img])[0][cls] if whole else predict_tiled(predictor, img)[cls]
         return m if m.shape == (h, w) else cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
     return infer
 
@@ -409,9 +409,11 @@ def run(args) -> dict:
         res["agdd_sweep"] = asw
 
     if not args.skip_panes:
+        # a model with the broken_glass class (plan V6 R2) is scored on panes with it; glass sets never see it
+        pane_infer = make_infer(predictor, args.imgsz, args.whole, "pane") if "pane" in predictor.eval_classes else infer
         for name, items in pane_eval.load_pane_sets(args.limit).items():
             print(f"[{name}] predicting", flush=True)
-            pmaps = predict_maps(infer, [(it["name"], it["path"]) for it in items], out / "cache" / f"panes_{name}.npz",
+            pmaps = predict_maps(pane_infer, [(it["name"], it["path"]) for it in items], out / "cache" / f"panes_{name}.npz",
                                  cache_key, args.reuse_cache)
             res.setdefault("panes", {})[name] = pane_eval.pane_summary(items, pmaps, thr, n_boot)
 

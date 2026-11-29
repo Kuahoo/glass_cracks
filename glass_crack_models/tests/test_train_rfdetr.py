@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import yaml
+
 from glass_crack_models.train import train_rfdetr as T
 
 
@@ -90,10 +92,39 @@ class ProxyDataTests(unittest.TestCase):
             self.assertEqual(runs[0], runs[1])
 
 
+class ExtraDataTests(unittest.TestCase):
+    """plan V6 R2: extra_data images join train with their ids shifted past the glass classes."""
+
+    def test_extra_images_are_added_with_shifted_ids_and_valid_stays_glass(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = fake_merged(Path(td) / "src")
+            y = fake_proxy(Path(td) / "facade", "split_first", n_train=6)
+            y.write_text(y.read_text().replace("0: crack", "0: broken_glass"))
+            cfg = {"dataset": "merged", "weighting": "balanced", "extra_data": [{"data": str(y), "repeat": 2}]}
+            with patch.dict(T.DATASETS, {"merged": lambda: src}):
+                out = T.build_dataset(cfg, Path(td) / "out")
+            data = yaml.safe_load((out / "data.yaml").read_text())
+            self.assertEqual(data["names"], ["bubble", "crack", "inclusion", "scratch", "broken_glass"])
+            self.assertEqual(data["nc"], 5)
+            self.assertEqual(len(list((out / "train" / "images").iterdir())), 21 + 2 * 6)
+            # facade train03 shares a name with glass train03, so it lands as the first repeat
+            self.assertEqual((out / "train" / "labels" / "train03.txt").read_text(), "1 0.1 0.1 0.9 0.1 0.9 0.9\n")
+            self.assertEqual((out / "train" / "labels" / "train03_w1.txt").read_text(), "4 0.1 0.1 0.9 0.1 0.4 0.9\n")
+            self.assertEqual(len(list((out / "valid" / "images").iterdir())), 10)
+
+    def test_shift_labels(self):
+        self.assertEqual(T.shift_labels("0 0.1 0.2\n\n1 0.3 0.4\n", 4), "4 0.1 0.2\n5 0.3 0.4\n")
+        self.assertEqual(T.shift_labels("", 4), "")
+
+
 class MainTests(unittest.TestCase):
     """main() with RF-DETR and run_eval mocked: config keys reach the right calls."""
 
-    def run_main(self, cfg: dict, td: str):
+    def run_main(self, cfg: dict, td: str, last_ckpt: bytes | None = None):
+        if last_ckpt is not None:
+            run_dir = Path(td) / "out" / "runs" / "X_s0"
+            run_dir.mkdir(parents=True)
+            (run_dir / "last.ckpt").write_bytes(last_ckpt)
         y = fake_proxy(Path(td) / "proxy", "split_first")
         cfg_path = Path(td) / "cfg.yaml"
         cfg_path.write_text(json.dumps({"exp_id": "X", "track": "C", "variant": "nano", "data": str(y), "epochs": 3, **cfg}))
@@ -121,6 +152,14 @@ class MainTests(unittest.TestCase):
             self.assertEqual(model_cls.call_args.kwargs, {})
             argv = ev.call_args.args[0]
             self.assertEqual(argv[argv.index("--pretrain") + 1], "cubit")
+
+    def test_truncated_last_ckpt_is_moved_aside_and_the_run_starts_over(self):
+        with tempfile.TemporaryDirectory() as td:
+            model_cls, _ = self.run_main({"eval": False}, td, last_ckpt=b"PK\x03\x04 cut off")
+            run_dir = Path(td) / "out" / "runs" / "X_s0"
+            self.assertNotIn("resume", model_cls.return_value.train.call_args.kwargs)
+            self.assertTrue((run_dir / "last.ckpt.corrupt").exists())
+            self.assertTrue((run_dir / "dataset" / "data.yaml").exists())
 
 
 class VariantTests(unittest.TestCase):

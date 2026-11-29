@@ -2,6 +2,8 @@
 
     python -m glass_crack_models.data.tile_cubit --out ${OUT_ROOT}/cubit_tiles                 # full run
     python -m glass_crack_models.data.tile_cubit --pilot 500 --out outputs/cubit_pilot           # 500 train images
+    python -m glass_crack_models.data.tile_cubit --src ${DATA_ROOT}/extras/broken_pane --splits train \
+        --out ${DATA_ROOT}/extras/broken_pane_tiles                                             # plan V6 R2 (E13)
 
 Two passes per photo, 25% overlap each: 1024 px windows resized to 640, and native 640 px windows.
 Polygons are clipped to each window, simplified (0.5 px at 640 scale) and fragments under 24 px² dropped.
@@ -9,6 +11,11 @@ Every crack tile is kept plus ~30% of crack-free tiles; tiles whose only crack p
 fragments are skipped (neither positive nor a clean negative). CR1_* photos only (spalling skipped).
 CUBIT's own train/val/test split is kept (val -> valid). Class 0 = linear_defect, so the head matches
 the glass fine-tuning set.
+
+With --src (any YOLO-seg folder with <split>/images, e.g. broken_pane): every image and every class is
+tiled, ids kept, and the folder's `names` are copied. A window larger than the photo is skipped; a photo
+smaller than every window becomes one tile at its own scale, padded to a square, and is kept even
+when crack-free (an intact facade photo is a whole negative example, not a random crop).
 """
 from __future__ import annotations
 
@@ -23,6 +30,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import yaml
 from shapely.geometry import Polygon, box
 from shapely.validation import make_valid
 
@@ -51,26 +59,29 @@ def _keep_negative(key: str, frac: float) -> bool:
 
 
 def tile_image(job):
-    img_path, out_split_dir, windows, out_size, overlap, neg_frac, quality, simplify = job
+    """One photo -> tiles. `keep`: class ids to tile (None = all, ids kept)."""
+    img_path, out_split_dir, windows, out_size, overlap, neg_frac, quality, simplify, keep = job
     t0 = time.time()
     img = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
     h, w = img.shape[:2]
     lbl = label_path_for(img_path)
     polys = []
     for c, p in read_yolo(lbl):
-        if c != CRACK_ID or len(p) < 3:
+        if (keep is not None and c not in keep) or len(p) < 3:
             continue
         g = Polygon(p * [w, h])
-        polys.extend(_polygons(g if g.is_valid else make_valid(g)))
+        polys.extend((c, q) for q in _polygons(g if g.is_valid else make_valid(g)))
     rows, nbytes = [], 0
     stats = {"pos": 0, "neg": 0, "neg_dropped": 0, "fragment_only": 0, "fragments_dropped": 0}
-    for s in windows:
-        scale = out_size / s
+    fits = [s for s in windows if s <= min(h, w)]
+    for s in fits or [max(h, w)]:  # a photo smaller than every window: one tile, padded to a square
+        size = out_size if fits else s
+        scale = size / s
         for y0 in tile_starts(h, s, overlap):
             for x0 in tile_starts(w, s, overlap):
                 win = box(x0, y0, x0 + s, y0 + s)
                 lines, touched = [], False
-                for p in polys:
+                for c, p in polys:
                     if not p.intersects(win):
                         continue
                     for part in _polygons(p.intersection(win)):
@@ -82,22 +93,22 @@ def tile_image(job):
                             stats["fragments_dropped"] += 1
                             continue
                         for qq in _polygons(q):
-                            xy = np.asarray(qq.exterior.coords)[:-1] / out_size
+                            xy = np.asarray(qq.exterior.coords)[:-1] / size
                             if len(xy) >= 3:
-                                lines.append("0 " + " ".join(f"{v:.6f}" for v in np.clip(xy, 0, 1).ravel()))
+                                lines.append(f"{c} " + " ".join(f"{v:.6f}" for v in np.clip(xy, 0, 1).ravel()))
                 name = f"{img_path.stem}_w{s}_x{x0}_y{y0}"
                 if not lines:
                     if touched:
                         stats["fragment_only"] += 1
                         continue
-                    if not _keep_negative(name, neg_frac):
+                    if fits and not _keep_negative(name, neg_frac):  # a single-tile photo is always kept
                         stats["neg_dropped"] += 1
                         continue
                 crop = img[y0:y0 + s, x0:x0 + s]
                 if crop.shape[0] != s or crop.shape[1] != s:
                     crop = cv2.copyMakeBorder(crop, 0, s - crop.shape[0], 0, s - crop.shape[1], cv2.BORDER_CONSTANT)
-                if s != out_size:
-                    crop = cv2.resize(crop, (out_size, out_size), interpolation=cv2.INTER_AREA)
+                if s != size:
+                    crop = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
                 ok, enc = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, quality])
                 (out_split_dir / "images" / f"{name}.jpg").write_bytes(enc.tobytes())
                 (out_split_dir / "labels" / f"{name}.txt").write_text("\n".join(lines) + ("\n" if lines else ""))
@@ -124,11 +135,14 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args(argv)
 
-    src = args.src or paths.cubit_dir()
+    cubit = args.src is None
+    src = paths.cubit_dir() if cubit else paths.resolve(args.src)
     out = paths.resolve(args.out)
     windows = [int(s) for s in args.windows.split(",")]
     splits = ["train"] if args.pilot else args.splits.split(",")
-    all_cr = {sp: sorted((src / sp / "images").glob("CR*")) for sp in SPLITS}
+    keep = {CRACK_ID} if cubit else None
+    all_cr = {sp: sorted((src / sp / "images").glob("CR*" if cubit else "*")) for sp in SPLITS
+              if (src / sp / "images").is_dir()}
     jobs = []
     for sp in splits:
         imgs = all_cr[sp]
@@ -137,7 +151,8 @@ def main(argv=None):
         d = out / SPLITS[sp]
         (d / "images").mkdir(parents=True, exist_ok=True)
         (d / "labels").mkdir(parents=True, exist_ok=True)
-        jobs += [(p, d, windows, args.out_size, args.overlap, args.neg_frac, args.jpeg_quality, args.simplify) for p in imgs]
+        jobs += [(p, d, windows, args.out_size, args.overlap, args.neg_frac, args.jpeg_quality, args.simplify, keep)
+                 for p in imgs]
 
     t0 = time.time()
     res = []
@@ -156,13 +171,15 @@ def main(argv=None):
             for row in r["rows"]:
                 wr.writerow({"split": split_of[r["image"]], **row})
     present = [SPLITS[s] for s in splits]
+    names = ["linear_defect"] if cubit else list(yaml.safe_load((src / "data.yaml").read_text())["names"])
+    what = "CUBIT-InSeg CR1 crack" if cubit else f"{src.name}"
     (out / "data.yaml").write_text(
-        f"# CUBIT-InSeg CR1 crack tiles ({args.windows} px windows -> {args.out_size} px), class 0 = linear_defect\n"
+        f"# {what} tiles ({args.windows} px windows -> {args.out_size} px), names as in the source\n"
         "# no `path:` key, so Ultralytics resolves splits next to this file (portable laptop -> TIDE)\n"
         f"train: {'train/images' if 'train' in present else present[0] + '/images'}\n"
         f"val: {'valid/images' if 'valid' in present else present[0] + '/images'}\n"
         f"test: {'test/images' if 'test' in present else present[0] + '/images'}\n"
-        "nc: 1\nnames: [linear_defect]\n")
+        f"nc: {len(names)}\nnames: {json.dumps(names)}\n")
 
     n = len(res)
     tot = {k: sum(r[k] for r in res) for k in ("pos", "neg", "neg_dropped", "fragment_only", "fragments_dropped", "bytes")}
