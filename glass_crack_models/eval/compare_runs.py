@@ -14,10 +14,11 @@ No GPU and no data needed. Per run, from the threshold sweeps (0.05 .. 0.95):
 Then mean +/- SD over seeds per experiment. Writes <out>/compare_runs.csv (per run) and
 <out>/compare_runs.md (tables), default out = OUT_ROOT/results.
 
---gate <exp_id> adds the adoption verdict of every other experiment against that reference (plan V6 §9):
-curtain-wall pane recall must rise by more than the reference's SD, while merged recall @ P>=0.85 may not
-fall, and curtain-wall outside FP/100 may not rise, by more than the reference's SD. AGDD crack recall
-(aircraft glass under a microscope) and the curtain-wall intact alarm (10 images) are shown, not gated.
+--gate <exp_id> adds the adoption verdict of every other experiment against that reference (plan V7 §2):
+pane recall on curtainwall_v2 (the audited curtainwall_test) or curtainwall_tzb must rise by more than the reference's SD and neither may
+fall by more, while merged recall @ P>=0.85 may not fall, and outside FP/100 on either curtain-wall set may
+not rise, by more than the reference's SD. AGDD crack recall (aircraft glass under a microscope) and the
+curtainwall_v2 intact alarm (19 images) are shown, not gated. A run missing a gated metric is "incomplete".
 """
 from __future__ import annotations
 
@@ -34,12 +35,14 @@ from glass_crack_models.protocol import AGDD_VIEWS
 
 SPLIT_SWEEPS = {"valid": "merged valid", "test": "merged test"}
 
-# Adoption gate (plan V6 §9): (key, label, +1 if higher is better, digits)
-GATE_TARGET = ("panes_curtainwall_pane_recall", "curtainwall pane recall", 1, 3)
+# Adoption gate (plan V7 §2): (key, label, +1 if higher is better, digits)
+GATE_TARGETS = (("panes_curtainwall_v2_pane_recall", "curtainwall_v2 pane recall", 1, 3),  # audited (S1′)
+                ("panes_curtainwall_tzb_pane_recall", "curtainwall_tzb pane recall", 1, 3))
 GATE_GUARDS = (("test_recall@p0.85", "merged R@P≥0.85", 1, 3),
-               ("panes_curtainwall_outside_fp100", "curtainwall outside FP/100", -1, 1))
+               ("panes_curtainwall_v2_outside_fp100", "curtainwall_v2 outside FP/100", -1, 1),
+               ("panes_curtainwall_tzb_outside_fp100", "curtainwall_tzb outside FP/100", -1, 1))
 GATE_SHOWN = (("agdd_images_crack_recall@op", "AGDD `images/` crack recall", 1, 3),
-              ("panes_curtainwall_intact_alarm", "curtainwall intact alarm", -1, 3))
+              ("panes_curtainwall_v2_intact_alarm", "curtainwall_v2 intact alarm", -1, 3))
 
 
 def _ok(x) -> bool:
@@ -105,6 +108,9 @@ def run_metrics(summary: dict, precisions: list[float]) -> dict:
     for name, s in summary.get("panes", {}).items():
         for k in PANE_METRICS:
             out[f"panes_{name}_{k}"] = s.get(k, float("nan"))
+        for k, v in s.items():  # per damage type (curtainwall_v2)
+            if k.startswith("pane_recall_") and k != "pane_recall_ci":
+                out[f"panes_{name}_{k}"] = v
     return out
 
 
@@ -137,7 +143,7 @@ def aggregate(per_run: list[dict]) -> dict[str, dict[str, tuple[float, float, in
     by_exp: dict[str, list[dict]] = {}
     for r in per_run:
         by_exp.setdefault(r["exp_id"], []).append(r)
-    cols = [k for k in per_run[0] if k not in ("run", "exp_id", "seed")] if per_run else []
+    cols = list(dict.fromkeys(k for r in per_run for k in r if k not in ("run", "exp_id", "seed")))
     return {e: {c: mean_sd([r.get(c, float("nan")) for r in rs]) for c in cols} for e, rs in sorted(by_exp.items())}
 
 
@@ -171,6 +177,8 @@ def markdown(agg: dict, precisions: list[float]) -> str:
                   ("test_mask_iou@op", "Defect IoU", 3), ("test_px_miou@op", "mIoU (defect + bg)", 3),
                   ("test_px_accuracy@op", "Pixel accuracy", 4)]
 
+    kind_cols = [(k, k.removeprefix("panes_").replace("_pane_recall_", " ") + " recall", 3)
+                 for k in dict.fromkeys(k for a in agg.values() for k in a) if "_pane_recall_" in k]
     missing = (float("nan"), float("nan"), 0)
 
     def table(cols):
@@ -184,40 +192,54 @@ def markdown(agg: dict, precisions: list[float]) -> str:
             "\n\n## External sets at the frozen threshold (AGDD per view; pair recall not reported)\n\n" + table(agdd_cols) +
             "\n\n## Curtain-wall panes at the frozen threshold (plan V5; external, never used for selection)\n\n" +
             table(pane_cols) +
+            (("\n\n## Pane recall by damage type (audited sets)\n\n" + table(kind_cols)) if kind_cols else "") +
             "\n\n## Paper-style metrics on merged test at the frozen threshold (compare with literature #6)\n\n" +
             table(paper_cols) + "\n")
 
 
 def gate(agg: dict, ref: str) -> str:
-    """Markdown verdicts of every experiment against `ref` under the plan V6 §9 rule."""
+    """Markdown verdicts of every experiment against `ref` under the plan V7 §2 rule: at least one curtain-wall
+    pane recall rises by more than the reference's SD and none falls by more; no guard worsens by more."""
     if ref not in agg:
         raise SystemExit(f"--gate {ref}: not among the compared experiments {sorted(agg)}")
     r = agg[ref]
 
-    def check(a, key, sign, digits, guard):
+    def delta(a, key, sign):
+        """(signed improvement, reference SD, raw difference), or None when either side lacks the metric."""
         (m, _, n), (rm, rsd, rn) = a.get(key, (math.nan, 0, 0)), r.get(key, (math.nan, 0, 0))
-        if not (n and rn and _ok(rsd)):
-            return "-", None
-        d = sign * (m - rm)
-        ok = d >= -rsd if guard else d > rsd
-        return f"{m - rm:+.{digits}f} (SD {rsd:.{digits}f})" + ("" if ok is None else " ✓" if ok else " ✗"), ok
+        return (sign * (m - rm), rsd, m - rm) if n and rn and _ok(rsd) and _ok(m) and _ok(rm) else None
 
-    head = [GATE_TARGET, *GATE_GUARDS, *GATE_SHOWN]
+    def cell(d, digits, mark=None):
+        return "-" if d is None else f"{d[2]:+.{digits}f} (SD {d[1]:.{digits}f})" + ("" if mark is None else " " + mark)
+
+    head = [*GATE_TARGETS, *GATE_GUARDS, *GATE_SHOWN]
     lines = ["| Experiment | " + " | ".join(f"Δ {c[1]}" for c in head) + " | Verdict |",
              "|---|" + "---|" * (len(head) + 1)]
     for e, a in agg.items():
         if e == ref:
             continue
-        cells, oks = [], []
-        for i, (key, _, sign, digits) in enumerate(head):
-            text, ok = check(a, key, sign, digits, guard=i > 0)
-            if i <= len(GATE_GUARDS):
-                oks.append(ok)
-            cells.append(text if i <= len(GATE_GUARDS) else text.replace(" ✓", "").replace(" ✗", ""))
-        verdict = "incomplete" if None in oks else "**adopt**" if all(oks) else "reject"
+        cells, complete = [], True
+        ups, downs = [], []
+        for key, _, sign, digits in GATE_TARGETS:
+            d = delta(a, key, sign)
+            complete &= d is not None
+            up, down = d is not None and d[0] > d[1], d is not None and d[0] < -d[1]
+            ups.append(up)
+            downs.append(down)
+            cells.append(cell(d, digits, "✓" if up else "✗" if down else "·"))
+        guards = []
+        for key, _, sign, digits in GATE_GUARDS:
+            d = delta(a, key, sign)
+            complete &= d is not None
+            guards.append(d is not None and d[0] >= -d[1])
+            cells.append(cell(d, digits, "✓" if guards[-1] else "✗"))
+        cells += [cell(delta(a, key, sign), digits) for key, _, sign, digits in GATE_SHOWN]
+        verdict = ("incomplete" if not complete else
+                   "**adopt**" if any(ups) and not any(downs) and all(guards) else "reject")
         lines.append(f"| {e} | " + " | ".join(cells) + f" | {verdict} |")
-    return (f"\n## Adoption gate vs {ref} (plan V6 §9: curtain-wall pane recall up > 1 SD; merged R@P≥0.85 and "
-            "curtain-wall outside FP/100 not worse by > 1 SD; last two columns shown, not gated)\n\n" + "\n".join(lines) + "\n")
+    return (f"\n## Adoption gate vs {ref} (plan V7 §2: a curtain-wall pane recall up > 1 SD and none down > 1 SD "
+            "(✓ up, · within 1 SD, ✗ down); merged R@P≥0.85 and both outside FP/100 not worse by > 1 SD; "
+            "last two columns shown, not gated)\n\n" + "\n".join(lines) + "\n")
 
 
 def write_csv(rows: list[dict], path: Path):
@@ -237,7 +259,7 @@ def main(argv=None):
     ap.add_argument("--evals", type=Path, default=None, help="Default OUT_ROOT/evals")
     ap.add_argument("--precisions", type=float, nargs="+", default=[0.80, 0.85, 0.90])
     ap.add_argument("--out", type=Path, default=None, help="Default OUT_ROOT/results")
-    ap.add_argument("--gate", default=None, help="Reference exp_id: add the plan V6 §9 adoption verdicts against it")
+    ap.add_argument("--gate", default=None, help="Reference exp_id: add the plan V7 §2 adoption verdicts against it")
     args = ap.parse_args(argv)
 
     summaries = load_runs(args.evals or paths.out_root() / "evals", args.runs)
