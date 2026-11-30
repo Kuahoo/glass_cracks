@@ -15,10 +15,10 @@ Then mean +/- SD over seeds per experiment. Writes <out>/compare_runs.csv (per r
 <out>/compare_runs.md (tables), default out = OUT_ROOT/results.
 
 --gate <exp_id> adds the adoption verdict of every other experiment against that reference (plan V7 §2):
-pane recall on curtainwall_v2 (the audited curtainwall_test) or curtainwall_tzb must rise by more than the reference's SD and neither may
-fall by more, while merged recall @ P>=0.85 may not fall, and outside FP/100 on either curtain-wall set may
-not rise, by more than the reference's SD. AGDD crack recall (aircraft glass under a microscope) and the
-curtainwall_v2 intact alarm (19 images) are shown, not gated. A run missing a gated metric is "incomplete".
+curtainwall_tzb pane recall (cracked/shattered panes, the commercial-skyscraper case) must rise by more than
+the reference's SD, while merged recall @ P>=0.85 may not fall, and outside FP/100 on either curtain-wall set
+may not rise, by more than the reference's SD. Shown, not gated: curtainwall_v2 pane recall (mostly holes,
+rare on skyscrapers), AGDD crack recall (aircraft glass under a microscope), curtainwall_v2 intact alarm. A run missing a gated metric is "incomplete".
 """
 from __future__ import annotations
 
@@ -36,13 +36,19 @@ from glass_crack_models.protocol import AGDD_VIEWS
 SPLIT_SWEEPS = {"valid": "merged valid", "test": "merged test"}
 
 # Adoption gate (plan V7 §2): (key, label, +1 if higher is better, digits)
-GATE_TARGETS = (("panes_curtainwall_v2_pane_recall", "curtainwall_v2 pane recall", 1, 3),  # audited (S1′)
-                ("panes_curtainwall_tzb_pane_recall", "curtainwall_tzb pane recall", 1, 3))
+# The target is cracked/shattered glass on commercial curtain walls (curtainwall_tzb). curtainwall_v2 is 58% holes
+# (glass missing), rare on skyscrapers, so its recall is shown, not gated; its false alarms still are.
+# facade_intact (plan V7 S3) is intact glass façades only: its false-alarm count per 100 photos is guarded, and
+# its intact alarm (share of photos with any alarm) is shown.
+GATE_TARGETS = (("panes_curtainwall_tzb_pane_recall", "curtainwall_tzb pane recall", 1, 3),)
 GATE_GUARDS = (("test_recall@p0.85", "merged R@P≥0.85", 1, 3),
                ("panes_curtainwall_v2_outside_fp100", "curtainwall_v2 outside FP/100", -1, 1),
-               ("panes_curtainwall_tzb_outside_fp100", "curtainwall_tzb outside FP/100", -1, 1))
-GATE_SHOWN = (("agdd_images_crack_recall@op", "AGDD `images/` crack recall", 1, 3),
-              ("panes_curtainwall_v2_intact_alarm", "curtainwall_v2 intact alarm", -1, 3))
+               ("panes_curtainwall_tzb_outside_fp100", "curtainwall_tzb outside FP/100", -1, 1),
+               ("panes_facade_intact_outside_fp100", "facade_intact FP/100", -1, 1))
+GATE_SHOWN = (("panes_curtainwall_v2_pane_recall", "curtainwall_v2 pane recall", 1, 3),
+              ("agdd_images_crack_recall@op", "AGDD `images/` crack recall", 1, 3),
+              ("panes_curtainwall_v2_intact_alarm", "curtainwall_v2 intact alarm", -1, 3),
+              ("panes_facade_intact_intact_alarm", "facade_intact intact alarm", -1, 3))
 
 
 def _ok(x) -> bool:
@@ -198,8 +204,8 @@ def markdown(agg: dict, precisions: list[float]) -> str:
 
 
 def gate(agg: dict, ref: str) -> str:
-    """Markdown verdicts of every experiment against `ref` under the plan V7 §2 rule: at least one curtain-wall
-    pane recall rises by more than the reference's SD and none falls by more; no guard worsens by more."""
+    """Markdown verdicts of every experiment against `ref` under the plan V7 §2 rule: a target rises by more than
+    the reference's SD and none falls by more; no guard worsens by more."""
     if ref not in agg:
         raise SystemExit(f"--gate {ref}: not among the compared experiments {sorted(agg)}")
     r = agg[ref]
@@ -237,9 +243,9 @@ def gate(agg: dict, ref: str) -> str:
         verdict = ("incomplete" if not complete else
                    "**adopt**" if any(ups) and not any(downs) and all(guards) else "reject")
         lines.append(f"| {e} | " + " | ".join(cells) + f" | {verdict} |")
-    return (f"\n## Adoption gate vs {ref} (plan V7 §2: a curtain-wall pane recall up > 1 SD and none down > 1 SD "
-            "(✓ up, · within 1 SD, ✗ down); merged R@P≥0.85 and both outside FP/100 not worse by > 1 SD; "
-            "last two columns shown, not gated)\n\n" + "\n".join(lines) + "\n")
+    return (f"\n## Adoption gate vs {ref} (plan V7 §2: curtainwall_tzb pane recall up > 1 SD (✓ up, · within 1 SD, "
+            "✗ down); merged R@P≥0.85 and both outside FP/100 not worse by > 1 SD; last three columns shown, "
+            "not gated)\n\n" + "\n".join(lines) + "\n")
 
 
 def write_csv(rows: list[dict], path: Path):

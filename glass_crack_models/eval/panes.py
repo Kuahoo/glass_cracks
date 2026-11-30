@@ -27,7 +27,8 @@ from glass_crack_models.protocol import MIN_REGION_PX, spread
 
 PANE_SETS = {"curtainwall": "extras/curtainwall_test/test", "broken_pane": "extras/broken_pane/test",
              "curtainwall_tzb": "extras/curtainwall_tzb/test",      # tiaozhanbei (plan V7); skipped until built
-             "curtainwall_v2": "extras/curtainwall_test_v2/test"}   # audited curtainwall (plan V7 S1′)
+             "curtainwall_v2": "extras/curtainwall_test_v2/test",   # audited curtainwall (plan V7 S1′)
+             "facade_intact": "extras/facade_intact/test"}          # intact glass facades, false alarms (V7 S3)
 METRICS = ("pane_recall", "outside_fp100", "intact_alarm")
 
 

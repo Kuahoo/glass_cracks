@@ -106,3 +106,6 @@ scripts/redraw_ui.py
 server.md
 tests/
 
+
+# Photos gathered for test sets (plan V7 S3); built sets live under data/
+raw/

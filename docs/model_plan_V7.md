@@ -3,6 +3,7 @@
 **Date:** 2026-11-29 · **Branch:** `v7` (from `v6`) · **Compute:** SDSU TIDE, 1× L40, 12 h sessions
 **Supersedes:** `docs/model_plan_V6.md` where they conflict; the V6 §9 adoption rule otherwise stays in force.
 **Rules:** DRY, KISS, YAGNI. Each step is gated against the current reference; nothing stacks until it passes.
+**Scope (2026-11-29):** commercial skyscraper curtain walls. Damage there is cracked or shattered glass that stays in the frame; panes with the glass missing (holes) are a real damage type but uncommon on commercial buildings, so they are **low priority**: reported (`curtainwall_v2` by damage type), not gated, and no step targets them now.
 
 ---
 
@@ -19,7 +20,7 @@ V6 reproduced the closest paper, then moved the target to curtain walls (V6 §9)
 
 Pane recall is shown with mean ± SD over 3 seeds. A looser near-duplicate check (three crops, eight views, correlation ≥ 0.80) found no `curtainwall_tzb` image copied from E13's training photos, so its gain is genuine.
 
-**The problem V7 has to solve: E13 finds half the broken panes in `curtainwall_tzb`, but only 11% in `curtainwall_test`.** The draft of this plan blamed small, distant panes. The S1 check on 2026-11-29 (§3a) showed that was wrong.
+**The problem V7 has to solve: E13 finds half the cracked or shattered panes in `curtainwall_tzb` (0.525); the other half, and false alarms on intact skyscraper façades, are the work.** Its 11% on `curtainwall_test` turned out to be hole-type damage (S1′), which is low priority (see Scope). The draft of this plan blamed small, distant panes. The S1 check on 2026-11-29 (§3a) showed that was wrong.
 
 Magnified inference does not fix this (2026-11-29, `--gate E13`):
 
@@ -32,14 +33,15 @@ R1C's small curtain-wall gain, plus its AGDD recovery (+0.218), shows that scale
 
 ## 2. Adoption rule from V7 on (`compare_runs --gate E13`)
 
-Same as V6 §9, with `curtainwall_tzb` added as a second target, so a change must not trade one kind of curtain-wall damage for the other:
+Same as V6 §9, with the target moved to the set that shows skyscraper-type damage. `curtainwall_v2` is 58% holes (57 of 98 panes), so its recall is shown but does not decide; its false alarms are still guarded:
 
 | Role | Metric | Condition vs the reference |
 |---|---|---|
-| Target | pane recall on `curtainwall_v2` (the audited `curtainwall_test`, S1′) **or** `curtainwall_tzb` | at least one rises by more than the reference's SD, and neither falls by more than it |
+| Target | `curtainwall_tzb` pane recall (854 cracked/shattered panes) | rises by more than the reference's SD |
 | Guard | merged test recall @ P≥0.85 | does not fall by more than the reference's SD |
 | Guard | outside FP/100 on `curtainwall_v2` and `curtainwall_tzb` | does not rise by more than the reference's SD |
-| Shown | AGDD `images/` crack recall, `curtainwall_test` intact alarm (10 images) | not gated |
+| Guard | FP/100 on `facade_intact` (441 intact glass façades, S3) | does not rise by more than the reference's SD |
+| Shown | `curtainwall_v2` pane recall (mostly holes), AGDD `images/` crack recall, intact alarm on `curtainwall_v2` (12 images) and `facade_intact` (441 photos) | not gated |
 
 Both curtain-wall sets stay test-only. Training on any part of tiaozhanbei would turn `curtainwall_tzb` into an in-distribution set, as happened to `broken_pane`.
 
@@ -61,9 +63,20 @@ So the 0.113 means "finds about one in nine **hole-type** panes, under noisy lab
 
 **Gate:** none (measurement). If E13's misses are mostly holes, S2′ follows.
 
-### S2′ — E14: hole-type damage in training
+**Result (2026-11-29, `tide_v7` §1, 3 seeds each):**
 
-Only after S1′. Sources that are not test sets: hole-type panes already in `broken_pane` train (count them in S1′), and the S2 paste script below with dark-void crops instead of shattered ones.
+| Pane recall on `curtainwall_v2` | E7 | E13 |
+|---|---|---|
+| all (98 panes) | 0.065 ± 0.012 | 0.116 ± 0.012 |
+| hole (57) | 0.029 ± 0.010 | **0.000 ± 0.000** |
+| both: hole + cracks (36) | 0.120 ± 0.032 | 0.176 ± 0.032 |
+| shattered (5) | 0.067 ± 0.115 | **1.000 ± 0.000** |
+
+E13 still passes the §2 gate against E7 on the audited set (+0.051 on `curtainwall_v2`, +0.391 on `curtainwall_tzb`), so it stays the reference. It finds every shattered pane and **none of the 57 pure holes** in any seed. Its whole `curtainwall_v2` gap is hole-type damage, which is uncommon on commercial buildings (see Scope), so S2′ is deferred. Shattered has only 5 panes, so its 1.000 is a small-sample number.
+
+### S2′ — deferred: hole-type damage is low priority (2026-11-29)
+
+S1′ showed E13 misses every hole pane. Holes do happen but are uncommon on commercial buildings, so no step targets them now; `curtainwall_v2 hole` recall stays in every report, and S2′ can return if that changes. Any future source needs close-ups where the window damage is visible. The Ukrainian Building Damage Assessment System (Kaggle; war-damaged, largely destroyed buildings, windows 30–100 px wide) was considered for it and rejected.
 
 
 ### S0 — Gate and housekeeping (code, laptop, ~1 h)
@@ -84,25 +97,35 @@ Distant façades show a broken pane at a few dozen pixels; E13's tiles (1024 →
 
 **Gate:** §2 vs E13. Expectation: `curtainwall_test` pane recall rises; `curtainwall_tzb` holds.
 
-### S2 (kept for S2′) — synthetic broken panes pasted into intact façades
+### S2 — E14: shattered panes pasted into intact curtain-wall façades (next training step)
 
-If S1 does not pass, or passes with `curtainwall_test` still below 0.2: paste shattered-pane crops from `broken_pane` train (masked by their polygons) into **intact** curtain-wall panes of intact façade photos, scaled to 2–10% of the image width. Label them as `broken_glass`.
+E13 learned shattered panes from close and mid-range photos (`broken_pane`). Paste shattered-pane crops from `broken_pane` train (masked by their polygons) into **intact** curtain-wall panes of intact façade photos, scaled to 2–10% of the image width. Label them as `broken_glass`.
 
 - Sources of intact façades: the curtain-wall negative tiles already in `extras/hardneg` (`neg_cwall`, from the Brandon-Johns installation dataset), and the high-resolution façade dataset found on 2026-11-29 (PMC12361793; human step: download and check its license).
 - Code: one script, `data/paste_panes.py`, writing a YOLO-seg folder that `extra_data` reads as it is. No new training code.
 - Never paste from tiaozhanbei or skyvision: both are test sets.
 
-**Gate:** §2 vs E13.
+**Gate:** §2 vs E13 (`curtainwall_tzb` pane recall up; glass recall and façade false alarms held).
 
-### S3 — Intact façades for a real false-alarm guard (human step + eval only)
+### S3 — Intact glass façades as a false-alarm guard (built 2026-11-29; re-score pending)
 
-`curtainwall_test` has 10 intact images, so the intact alarm moves in steps of 0.1 and cannot be a guard. Build `extras/facade_intact/` (test only) from a few hundred intact curtain-wall photos: own photos, or a subset of the high-resolution façade dataset that S2 does not use. Register it as a pane set with empty labels; `run_eval` then reports its intact alarm with no code change.
+For commercial use, false alarms on intact reflective façades matter as much as recall. `curtainwall_v2` has only 12 intact images, so its intact alarm moves in steps of about 0.08 and cannot be a guard.
 
-When it exists, add "intact alarm on `facade_intact` does not rise by more than the reference's SD" as a third guard in §2.
+**Built:** `extras/facade_intact/` (test only, empty labels, 441 photos), registered in `PANE_SETS`. Every photo was checked by eye; all verdicts and reasons are in `docs/audit/facade_intact_review.csv`.
 
-### S4 — Two-stage pane-then-crack (only if S1–S2 leave `curtainwall_test` below 0.2)
+- **29** from the photos the user gathered (`raw/wikimedia/intact`, 37 photos). 8 dropped: 2 **damaged** (a storm-hit tower with taped and boarded panes; a broken pane hanging out of its frame), 5 not glass façades, 1 duplicate. No source list was kept for these.
+- **412** from Wikimedia Commons (`raw/wikimedia_commons`), found by crawling *Curtain walls*, *Glass facades* (by country, ~40 countries), *Glass skyscrapers*, *Glass curtain walls* and *Reflections in glass facades* two levels deep: 1,077 files → 713 after filters (JPEG, short side ≥ 1,200 px, CC0 / public domain / CC BY / CC BY-SA, no castle/church/ruin/damage/construction/interior/night keywords, not already held) → 434 kept on review → 412 downloaded (22 hit the Commons rate limit and were skipped). The 279 dropped on review: interiors, glass too distant, duplicates and near-duplicates of the same building, construction cranes or lifts at work on a façade, signage, and glass that could pass for damage (crackled art glass, weathered channel glass with rusty frames). Title, page, licence and author of each are in `docs/audit/facade_intact_sources.csv` (CC BY / CC BY-SA need attribution if the set is shared).
+- All photos are scaled to a long side of at most 1,920 px (the size Commons serves) so panes appear at a similar scale; long sides range 1,400–1,920 px.
 
-Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then classify or segment each pane crop at full resolution. This needs a pane detector, and our sets label broken panes only, so it is the most expensive step. Plan it only if the cheaper scale fixes fail.
+Build: `python -m glass_crack_models.data.facade_intact` → `data/facade_intact.zip` (276 MB).
+
+**Gate:** "FP/100 on `facade_intact` does not rise by more than the reference's SD" is a third FP guard in §2. FP/100 counts every false region; the share of photos with any alarm is shown only.
+
+**Limits:** Commons photos are mostly street-level and European; few are drone-height views of tall towers. Elicc's own inspection photos would be the best addition (same review CSV). Intactness was judged at thumbnail size, so a few small defects may remain; a re-score that flags a photo heavily is worth a look before trusting the FP rate.
+
+### S4 — Two-stage pane-then-crack (only if S2 does not raise `curtainwall_tzb` pane recall)
+
+Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then classify or segment each pane crop at full resolution. This needs a pane detector, and our sets label broken panes only, so it is the most expensive step. Plan it only if S2 fails.
 
 ## 4. Experiment register
 
@@ -110,13 +133,14 @@ Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then
 |---|---|---|---|---|
 | — | Gate with `curtainwall_tzb` | code | — | S0 |
 | — | `curtainwall_test_v2` audit + hole/shattered recall | eval only | — | S1′ |
-| E14 | E13 + hole-type damage (existing or pasted) | 3 | E13 | S2′ |
-| — | `facade_intact` test set | eval only | — | S3 |
+| — | `facade_intact` test set (441 photos) | eval only | E7, E13 | S3 |
+| E14 | E13 + shattered panes pasted into intact façades | 3 | E13 | S2 |
 
-**Budget:** S1′ ≈ half a day of labelling on the laptop, plus CPU re-scoring. E14 ≈ 9 h of GPU (3 runs), plus ≈ 1 day of code if it needs pasted panes. Re-scoring for S3 ≈ 1 h.
+**Budget:** S1′ done. S3 built; ≈ 1 h of re-scoring (notebook §2). E14 ≈ 1 day of code (paste script), plus ≈ 9 h of GPU (3 runs).
 
 ## 5. Carried over, not planned
 
+- Hole-type damage (S2′): deferred, low priority on commercial buildings; still reported per damage type.
 - E9 seed 0: E9 fails with or without it (V6 §9); rerun only for a 3-seed table.
 - The authors of #6/#7 did not answer the data request (2026-11-29, about two months). Not waiting on it.
 - Other public data searched on 2026-11-29: no other curtain-wall crack set. Building-damage sets with a "broken window" class (war and disaster damage) are a possible third test later.
