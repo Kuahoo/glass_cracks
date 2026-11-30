@@ -85,6 +85,47 @@ class RfDetrClassIdMappingTests(unittest.TestCase):
         self.assertAlmostEqual(float(out["crack"][0, 0]), 0.7, places=5)
 
 
+class MaskThresholdTests(unittest.TestCase):
+    """plan V7 P2: --mask-thr shifts the logits rfdetr cuts at 0, so masks are cut at that probability."""
+
+    def fake_postprocess(self):
+        import sys
+        import types
+
+        class PostProcess:
+            @staticmethod
+            def _postprocess_masks(out_masks, scores):
+                return out_masks > 0.0
+
+        mod = types.ModuleType("rfdetr.models.postprocess")
+        mod.PostProcess = PostProcess
+        return PostProcess, {"rfdetr": types.ModuleType("rfdetr"), "rfdetr.models": types.ModuleType("rfdetr.models"),
+                             "rfdetr.models.postprocess": mod}
+
+    def test_threshold_moves_the_cut_and_is_restored(self):
+        import sys
+        from glass_crack_models.infer.predictors import rfdetr_mask_threshold
+        PP, mods = self.fake_postprocess()
+        logits = np.log(np.array([0.4, 0.6, 0.75, 0.9]) / (1 - np.array([0.4, 0.6, 0.75, 0.9])))
+        with patch.dict(sys.modules, mods):
+            self.assertEqual(PP._postprocess_masks(logits, None).tolist(), [False, True, True, True])
+            with rfdetr_mask_threshold(0.7):
+                self.assertEqual(PP._postprocess_masks(logits, None).tolist(), [False, False, True, True])
+                self.assertEqual(PP()._postprocess_masks(logits, None).tolist(), [False, False, True, True])
+            self.assertEqual(PP._postprocess_masks(logits, None).tolist(), [False, True, True, True])
+            with rfdetr_mask_threshold(0.5):  # default: nothing patched
+                self.assertIs(PP.__dict__["_postprocess_masks"].__class__, staticmethod)
+            with self.assertRaises(ValueError), rfdetr_mask_threshold(1.0):
+                pass
+
+    def test_load_predictor_refuses_mask_thr_off_track_c(self):
+        with tempfile.TemporaryDirectory() as td:
+            ck = Path(td) / "best.pt"
+            ck.write_bytes(b"x")
+            with self.assertRaisesRegex(ValueError, "RF-DETR"):
+                load_predictor(ck, device="cpu", mask_thr=0.7)
+
+
 class RoutingTests(unittest.TestCase):
     def test_prefer_checkpoint_order(self):
         with tempfile.TemporaryDirectory() as td:

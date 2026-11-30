@@ -112,6 +112,28 @@ class ExtraDataTests(unittest.TestCase):
             self.assertEqual((out / "train" / "labels" / "train03_w1.txt").read_text(), "4 0.1 0.1 0.9 0.1 0.4 0.9\n")
             self.assertEqual(len(list((out / "valid" / "images").iterdir())), 10)
 
+    def test_negatives_add_images_but_no_class(self):
+        """plan V7 F2: a negatives set adds crack-free images with empty labels and no class name."""
+        with tempfile.TemporaryDirectory() as td:
+            src = fake_merged(Path(td) / "src")
+            y = fake_proxy(Path(td) / "neg", "split_first", n_train=4)
+            for lbl in (y.parent / "train" / "labels").iterdir():
+                lbl.write_text("")
+            cfg = {"dataset": "merged", "weighting": "balanced", "extra_data": [{"data": str(y), "negatives": True}]}
+            with patch.dict(T.DATASETS, {"merged": lambda: src}):
+                out = T.build_dataset(cfg, Path(td) / "out")
+            data = yaml.safe_load((out / "data.yaml").read_text())
+            self.assertEqual(data["names"], ["bubble", "crack", "inclusion", "scratch"])
+            self.assertEqual(len(list((out / "train" / "images").iterdir())), 21 + 4)
+
+    def test_negatives_refuse_labelled_images(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = fake_merged(Path(td) / "src")
+            y = fake_proxy(Path(td) / "neg", "split_first", n_train=4)
+            cfg = {"dataset": "merged", "weighting": "balanced", "extra_data": [{"data": str(y), "negatives": True}]}
+            with patch.dict(T.DATASETS, {"merged": lambda: src}), self.assertRaisesRegex(ValueError, "labelled"):
+                T.build_dataset(cfg, Path(td) / "out")
+
     def test_shift_labels(self):
         self.assertEqual(T.shift_labels("0 0.1 0.2\n\n1 0.3 0.4\n", 4), "4 0.1 0.2\n5 0.3 0.4\n")
         self.assertEqual(T.shift_labels("", 4), "")

@@ -10,6 +10,8 @@ plan V6 R2 `broken_glass` class. Only the curtain-wall pane metrics read `pane`.
 from __future__ import annotations
 
 import json
+import math
+from contextlib import contextmanager
 from pathlib import Path
 
 import cv2
@@ -155,14 +157,46 @@ def _experiment_track(checkpoint: Path) -> str | None:
     return None
 
 
+@contextmanager
+def rfdetr_mask_threshold(prob: float | None):
+    """Binarize RF-DETR masks at sigmoid(logit) > prob instead of its fixed 0.5 (plan V7 P2).
+
+    rfdetr 1.12 thresholds mask logits at 0 inside PostProcess._postprocess_masks; shifting the logits by
+    logit(prob) before that call moves the cut without copying its code. prob None or 0.5 changes nothing."""
+    if prob is None or abs(prob - 0.5) < 1e-9:
+        yield
+        return
+    if not 0.0 < prob < 1.0:
+        raise ValueError(f"mask threshold must be in (0, 1), got {prob}")
+    from rfdetr.models.postprocess import PostProcess
+    original = PostProcess.__dict__["_postprocess_masks"]
+    fn = original.__func__ if isinstance(original, staticmethod) else original
+    bias = math.log(prob / (1.0 - prob))
+
+    def shifted(*args, **kwargs):
+        if args and hasattr(args[0], "shape"):  # staticmethod: out_masks is the first argument
+            args = (args[0] - bias, *args[1:])
+        else:  # bound call on an instance: (self, out_masks, ...)
+            args = (args[0], args[1] - bias, *args[2:])
+        return fn(*args, **kwargs)
+
+    PostProcess._postprocess_masks = staticmethod(shifted) if isinstance(original, staticmethod) else shifted
+    try:
+        yield
+    finally:
+        PostProcess._postprocess_masks = original
+
+
 class RfDetrPredictor:
     track = "C"
 
-    def __init__(self, checkpoint: str | Path, device: str | None = None, conf: float = 0.01):
+    def __init__(self, checkpoint: str | Path, device: str | None = None, conf: float = 0.01,
+                 mask_thr: float | None = None):
         from rfdetr import RFDETR
         self.checkpoint = str(checkpoint)
         self.device = torch_device(device)
         self.conf = conf
+        self.mask_thr = mask_thr  # None = rfdetr's own 0.5 (plan V7 P2)
         # trust_checkpoint: local training artifacts we produced
         self.model = RFDETR.from_checkpoint(self.checkpoint, trust_checkpoint=True, device=self.device)
         names = getattr(self.model, "class_names", None) or getattr(self.model, "names", None)
@@ -183,7 +217,8 @@ class RfDetrPredictor:
         out = []
         for tile in tiles:
             h, w = tile.shape[:2]
-            det = self.model.predict(tile, threshold=self.conf)
+            with rfdetr_mask_threshold(self.mask_thr):
+                det = self.model.predict(tile, threshold=self.conf)
             masks = getattr(det, "mask", None)
             if masks is None or len(masks) == 0:
                 out.append({c: np.zeros((h, w), np.float32) for c in self.eval_classes})
@@ -225,14 +260,17 @@ class MaskRcnnPredictor:
         return maps
 
 
-def load_predictor(checkpoint: str | Path, device: str | None = None):
+def load_predictor(checkpoint: str | Path, device: str | None = None, mask_thr: float | None = None):
+    """mask_thr: RF-DETR only (plan V7 P2); any other track refuses it rather than silently ignoring it."""
     p = Path(checkpoint)
     # Track C first: RF-DETR checkpoints are also .pth, so check before the generic Track B route.
     track = _experiment_track(p)
     if track == "C" or (
         track is None and (p.name.lower().startswith("checkpoint_best_") or "rfdetr" in p.name.lower())
     ):
-        return RfDetrPredictor(p, device)
+        return RfDetrPredictor(p, device, mask_thr=mask_thr)
+    if mask_thr is not None:
+        raise ValueError("--mask-thr is implemented for RF-DETR (Track C) checkpoints only")
     if track == "D":
         return MaskRcnnPredictor(p, device)
     if p.suffix == ".pth":

@@ -19,6 +19,9 @@ Resolution ablation (plan v4, M1) on a frozen checkpoint, no retraining:
 Scores are resized back to native size before matching. Use a distinct --exp-id per variant
 (e.g. --exp-id R1), so evals/<exp_id>_s<seed>/ and the results.csv row stay separate.
 
+Mask threshold (plan V7 P2), RF-DETR only: --mask-thr 0.7 cuts each instance mask at probability 0.7 instead of
+0.5, so masks get thinner; the region threshold is re-picked on valid as usual. Use a distinct --exp-id (E13_M70).
+
 AGDD class diagnostic (plan V6 R2): --agdd-class pane scores AGDD with linear defects OR broken_glass, to tell
 a crack labelled broken_glass from a missed crack. Use a distinct --exp-id (e.g. E13_panemap) and --skip-panes.
 
@@ -327,7 +330,7 @@ def results_row(meta: dict, res: dict) -> dict:
         if not s:
             continue
         for k in ("recall", "precision", "f1", "mask_iou", "fp100", "fp100_unannotated", "fp100_negdefect",
-                  "strict_recall", "strict_precision", "cldice", "crack_recall", *M.PX_STATS):
+                  "strict_recall", "strict_precision", "cldice", "crack_recall", *M.PX_STATS, *M.WIDTH_STATS):
             row[f"{split}_{k}"] = _fmt(s.get(k))
             if f"{k}_ci" in s:
                 row[f"{split}_{k}_lo"], row[f"{split}_{k}_hi"] = (_fmt(v) for v in s[f"{k}_ci"])
@@ -365,12 +368,13 @@ def run(args) -> dict:
         for k in ("task", "pretrain", "weighting", "notes", "compute_units"):
             if not getattr(args, k):
                 setattr(args, k, meta_old.get(k) or getattr(args, k))
-    predictor = load_predictor(ck, args.device)
+    predictor = load_predictor(ck, args.device, args.mask_thr)
     if args.agdd_class != CLS and args.agdd_class not in predictor.eval_classes:
         raise SystemExit(f"--agdd-class {args.agdd_class}: model has only {predictor.eval_classes}")
     ck_sha = paths.file_sha256(ck)
     infer = make_infer(predictor, args.imgsz, args.whole)
     cache_key = ck_sha + (f":{args.imgsz}:{'whole' if args.whole else 'tiles'}" if args.imgsz or args.whole else "")
+    cache_key += f":mask{args.mask_thr}" if args.mask_thr is not None else ""
     n_boot = args.bootstrap
     merged = paths.merged_dir()
     groups = manifest_groups(merged)
@@ -387,7 +391,8 @@ def run(args) -> dict:
               "valid_precision": op["precision"], "exp_id": args.exp_id, "seed": args.seed, "checkpoint": str(ck),
               "checkpoint_sha256": ck_sha, "note": op.get("note", ""), "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     (out / "operating_point.json").write_text(json.dumps(op_doc, indent=1))
-    if not args.limit and not (args.imgsz or args.whole or args.agdd_class != CLS):  # variants keep the run's threshold
+    variant = args.imgsz or args.whole or args.agdd_class != CLS or args.mask_thr is not None
+    if not args.limit and not variant:  # variants keep the run's threshold
         (ck.parent / "operating_point.json").write_text(json.dumps(op_doc, indent=1))
     print(f"[valid] frozen threshold {thr:.2f} (F1 {op['f1']:.3f})", flush=True)
     res["valid"] = seg_summary(valid, vmaps, thr, n_boot)
@@ -436,7 +441,7 @@ def run(args) -> dict:
         "pretrain": args.pretrain, "weighting": args.weighting, "seed": args.seed, "threshold": round(thr, 2),
         "checkpoint": str(ck), "checkpoint_sha256": ck_sha[:12], "git_commit": git_commit(), "dataset_sha": dataset_sha(),
         "limit": args.limit or "", "bootstrap": n_boot, "compute_units": args.compute_units or "",
-        "eval_minutes": round((time.time() - t0) / 60, 1), "time": time.strftime("%Y-%m-%d %H:%M:%S"), "notes": args.notes,
+        "eval_minutes": round((time.time() - t0) / 60, 1), "mask_thr": args.mask_thr if args.mask_thr is not None else "", "time": time.strftime("%Y-%m-%d %H:%M:%S"), "notes": args.notes,
     }
     summary = {"meta": meta, "operating_point": op_doc, **res}
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
@@ -485,6 +490,9 @@ def build_parser():
     ap.add_argument("--no-test", action="store_true")
     ap.add_argument("--imgsz", type=int, default=None, help="M1 ablation: resize so the long side is N px first")
     ap.add_argument("--whole", action="store_true", help="M1 ablation: one pass per image instead of 640 px tiles")
+    ap.add_argument("--mask-thr", type=float, default=None,
+                    help="Plan V7 P2, RF-DETR only: binarize instance masks at this probability instead of 0.5 "
+                         "(thinner masks above 0.5). Use a distinct --exp-id, e.g. E13_M70")
     ap.add_argument("--skip-agdd", action="store_true")
     ap.add_argument("--agdd-class", default=CLS, help="Score map for AGDD: linear_defect (default) or pane "
                                                       "(also counts broken_glass; plan V6 R2 diagnostic)")

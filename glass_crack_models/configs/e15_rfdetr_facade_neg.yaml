@@ -1,0 +1,13 @@
+# E15 (plan V7 F2): E13 plus tiles of intact glass facades as hard negatives (no new class).
+# The negatives come from facade_intact/train: other buildings than the facade_intact/test guard (split by
+# building group in data/facade_intact.py). Build the tiles first (tide_v7 §4a). subsample keeps them near 9% of
+# the train list, well under E4b's 30%, which cost YOLO most of its recall.
+base: e13_rfdetr_facade.yaml
+exp_id: E15
+extra_data:
+  - data: ${DATA_ROOT}/extras/broken_pane_tiles/data.yaml
+    repeat: 1
+  - data: ${DATA_ROOT}/extras/facade_intact_tiles/data.yaml
+    negatives: true
+    subsample: 250
+notes: "E13 + 250 intact-facade tiles (facade_intact/train) as hard negatives"

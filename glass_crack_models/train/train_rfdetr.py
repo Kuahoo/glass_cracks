@@ -21,6 +21,8 @@ Optional config keys (plan V5, Workstream 1; names as in train_yolo):
   extra_data:         list of {data: <data.yaml>, repeat: k, subsample: n} whose train images join the train split
                       (plan V6 R2). Their class names are appended after the glass names and their label ids shifted
                       to match, so classes 0-3 keep their ids. Valid stays glass only.
+                      `negatives: true` (plan V7 F2) marks a set of crack-free images: its label files must all be
+                      empty, and its names are not appended (it adds no class, only hard negatives).
 """
 from __future__ import annotations
 
@@ -70,6 +72,12 @@ def build_dataset(cfg: dict, out: Path, smoke: bool = False) -> Path:
         imgs, _, extra_names = sources({"data": extra["data"]})
         if extra.get("subsample") or smoke:
             imgs = spread(imgs, SMOKE_TRAIN // 2 if smoke else int(extra["subsample"]))
+        if extra.get("negatives"):
+            labelled = [img.name for img in imgs if label_for(img).exists() and label_for(img).read_text().strip()]
+            if labelled:
+                raise ValueError(f"negatives set {extra['data']} has {len(labelled)} labelled images, e.g. {labelled[:3]}")
+            train += [(img, 0) for img in imgs] * int(extra.get("repeat", 1))
+            continue
         train += [(img, len(names)) for img in imgs] * int(extra.get("repeat", 1))
         names = names + extra_names
     shutil.rmtree(out, ignore_errors=True)

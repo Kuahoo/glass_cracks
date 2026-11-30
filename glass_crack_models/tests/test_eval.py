@@ -146,7 +146,26 @@ class MetricTests(unittest.TestCase):
         self.assertAlmostEqual(s["px_recall"], 0.5)
         self.assertAlmostEqual(s["px_f1"], 2 / 3)
 
+    def test_tolerance_and_width(self):
+        """plan V7 P1: a mask one px fatter than its label is matched within tolerance and shows as width."""
+        h = w = 64
+        gt = region_from_mask(box_mask(h, w, 10, 30, 50, 31))   # 40 x 1 px line
+        fat = np.zeros((h, w), np.float32)
+        fat[29:32, 10:50] = 0.9                                   # same line, 3 px wide
+        s = M.summarize([M.image_record(fat, [gt], 0.5, "linear")])
+        self.assertAlmostEqual(s["px_precision"], 1 / 3)
+        self.assertAlmostEqual(s["px_precision_tol"], 1.0)
+        self.assertAlmostEqual(s["px_recall_tol"], 1.0)
+        self.assertAlmostEqual(s["px_f1_tol"], 1.0)
+        self.assertGreater(s["pred_width"], 2.5)
+        self.assertAlmostEqual(s["gt_width"], 1.0, delta=0.1)
+        far = np.zeros((h, w), np.float32)
+        far[50:53, 10:50] = 0.9                                   # 20 px away: a real false alarm
+        s = M.summarize([M.image_record(far, [gt], 0.5, "linear")])
+        self.assertEqual((s["px_precision_tol"], s["px_recall_tol"]), (0.0, 0.0))
+
     def test_pixel_metrics_tolerate_old_records(self):
+        self.assertTrue(np.isnan(M.px_precision_tol({"inter": 3})))
         self.assertTrue(np.isnan(M.px_f1({"inter": 3})))
 
     def test_crack_counts(self):

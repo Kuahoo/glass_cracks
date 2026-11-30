@@ -29,7 +29,7 @@ import math
 from pathlib import Path
 
 from glass_crack_models import paths
-from glass_crack_models.eval.metrics import PX_STATS
+from glass_crack_models.eval.metrics import PX_STATS, WIDTH_STATS
 from glass_crack_models.eval.panes import METRICS as PANE_METRICS, PANE_SETS
 from glass_crack_models.protocol import AGDD_VIEWS
 
@@ -87,7 +87,7 @@ def run_metrics(summary: dict, precisions: list[float]) -> dict:
     out = {"run": f"{meta['exp_id']}_s{meta['seed']}", "exp_id": meta["exp_id"], "seed": meta["seed"],
            "threshold": meta.get("threshold")}
     test = summary.get("test", {})
-    for k in ("recall", "precision", "fp100", "mask_iou", "cldice", "f1", "strict_precision", "strict_recall", *PX_STATS):
+    for k in ("recall", "precision", "fp100", "mask_iou", "cldice", "f1", "strict_precision", "strict_recall", *PX_STATS, *WIDTH_STATS):
         out[f"test_{k}@op"] = test.get(k, float("nan"))
     for split, key in SPLIT_SWEEPS.items():
         rows = sweeps.get(key)
@@ -181,7 +181,9 @@ def markdown(agg: dict, precisions: list[float]) -> str:
                   ("test_strict_precision@op", "Strict P", 3), ("test_strict_recall@op", "Strict R", 3),
                   ("test_px_precision@op", "Pixel P", 3), ("test_px_recall@op", "Pixel R", 3), ("test_px_f1@op", "Pixel F1", 3),
                   ("test_mask_iou@op", "Defect IoU", 3), ("test_px_miou@op", "mIoU (defect + bg)", 3),
-                  ("test_px_accuracy@op", "Pixel accuracy", 4)]
+                  ("test_px_accuracy@op", "Pixel accuracy", 4),
+                  ("test_px_precision_tol@op", "Pixel P ±3 px", 3), ("test_px_recall_tol@op", "Pixel R ±3 px", 3),
+                  ("test_pred_width@op", "Pred width px", 2), ("test_gt_width@op", "GT width px", 2)]
 
     kind_cols = [(k, k.removeprefix("panes_").replace("_pane_recall_", " ") + " recall", 3)
                  for k in dict.fromkeys(k for a in agg.values() for k in a) if "_pane_recall_" in k]

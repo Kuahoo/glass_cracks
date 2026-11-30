@@ -40,8 +40,10 @@ Same as V6 §9, with the target moved to the set that shows skyscraper-type dama
 | Target | `curtainwall_tzb` pane recall (854 cracked/shattered panes) | rises by more than the reference's SD |
 | Guard | merged test recall @ P≥0.85 | does not fall by more than the reference's SD |
 | Guard | outside FP/100 on `curtainwall_v2` and `curtainwall_tzb` | does not rise by more than the reference's SD |
-| Guard | FP/100 on `facade_intact` (441 intact glass façades, S3) | does not rise by more than the reference's SD |
-| Shown | `curtainwall_v2` pane recall (mostly holes), AGDD `images/` crack recall, intact alarm on `curtainwall_v2` (12 images) and `facade_intact` (441 photos) | not gated |
+| Guard | FP/100 on `facade_intact` test (265 intact glass façades, S3; split by building, F2) | does not rise by more than the reference's SD |
+| Shown | `curtainwall_v2` pane recall (mostly holes), AGDD `images/` crack recall, intact alarm on `curtainwall_v2` (12 images) and `facade_intact` (265 photos) | not gated |
+
+**Precision steps** (P2, F2) only have to hold the target, not raise it. `compare_runs` still prints its usual verdict (which asks for a rise), so for them the rows decide: the precision metric they target improves by more than the reference's SD, and no gated row gets worse by more than the reference's SD.
 
 Both curtain-wall sets stay test-only. Training on any part of tiaozhanbei would turn `curtainwall_tzb` into an in-distribution set, as happened to `broken_pane`.
 
@@ -111,7 +113,7 @@ E13 learned shattered panes from close and mid-range photos (`broken_pane`). Pas
 
 For commercial use, false alarms on intact reflective façades matter as much as recall. `curtainwall_v2` has only 12 intact images, so its intact alarm moves in steps of about 0.08 and cannot be a guard.
 
-**Built:** `extras/facade_intact/` (test only, empty labels, 441 photos), registered in `PANE_SETS`. Every photo was checked by eye; all verdicts and reasons are in `docs/audit/facade_intact_review.csv`.
+**Built:** `extras/facade_intact/` (empty labels, 441 photos; split by building on 2026-11-30 into 265 `test/` and 176 `train/`, see F2), registered in `PANE_SETS`. Every photo was checked by eye; all verdicts and reasons are in `docs/audit/facade_intact_review.csv`.
 
 - **29** from the photos the user gathered (`raw/wikimedia/intact`, 37 photos). 8 dropped: 2 **damaged** (a storm-hit tower with taped and boarded panes; a broken pane hanging out of its frame), 5 not glass façades, 1 duplicate. No source list was kept for these.
 - **412** from Wikimedia Commons (`raw/wikimedia_commons`), found by crawling *Curtain walls*, *Glass facades* (by country, ~40 countries), *Glass skyscrapers*, *Glass curtain walls* and *Reflections in glass facades* two levels deep: 1,077 files → 713 after filters (JPEG, short side ≥ 1,200 px, CC0 / public domain / CC BY / CC BY-SA, no castle/church/ruin/damage/construction/interior/night keywords, not already held) → 434 kept on review → 412 downloaded (22 hit the Commons rate limit and were skipped). The 279 dropped on review: interiors, glass too distant, duplicates and near-duplicates of the same building, construction cranes or lifts at work on a façade, signage, and glass that could pass for damage (crackled art glass, weathered channel glass with rusty frames). Title, page, licence and author of each are in `docs/audit/facade_intact_sources.csv` (CC BY / CC BY-SA need attribution if the set is shared).
@@ -123,6 +125,25 @@ Build: `python -m glass_crack_models.data.facade_intact` → `data/facade_intact
 
 **Limits:** Commons photos are mostly street-level and European; few are drone-height views of tall towers. Elicc's own inspection photos would be the best addition (same review CSV). Intactness was judged at thumbnail size, so a few small defects may remain; a re-score that flags a photo heavily is worth a look before trusting the FP rate.
 
+### Precision (2026-11-30): P1 measure, P2 thinner masks, F2 façade hard negatives
+
+Two precisions, two causes.
+
+- **Pixel precision on glass close-ups.** E7 is level with GlassCurtainCrackNet (#6) at region level (P 0.907 vs 0.911) but not at pixel level (P 0.767 vs 0.911; R 0.788 vs 0.721). Our masks look wider than the hand-drawn crack lines: precision trades for recall at the pixel level, without extra false regions.
+- **False alarms on intact façades.** What matters for Elicc. Measured by S3; not yet known for E13.
+
+**P1 — measure (code done; read in notebook §2).** `image_record` now also counts predicted pixels within `MATCH_DILATE_PX` (3 px) of a GT pixel and the reverse, giving `px_precision_tol`, `px_recall_tol`, `px_f1_tol`; and mean mask width (area / skeleton length) of predictions and labels, `pred_width` and `gt_width`. They are in the paper-style table of `compare_runs`. Tolerant scores are reported next to the strict ones, never instead. **Read:** if `Pixel P ±3 px` is far above `Pixel P` and `Pred width` > `GT width`, the gap is mask edges (P2); if tolerant precision is also low, it is false regions.
+
+**P2 — thinner masks, inference only (code done; notebook §3).** RF-DETR cuts each instance mask at probability 0.5 (logit 0, fixed inside rfdetr 1.12's `PostProcess`). `run_eval --mask-thr p` shifts the logits so the cut is at p (`infer/predictors.rfdetr_mask_threshold`, RF-DETR only). Sweep p ∈ {0.6, 0.7, 0.8} on E13 seed 0 **valid** (pick by valid pixel F1), then run the pick on 3 seeds over every set (`E13_M<p>`). **Adopt** as E13's inference setting if test pixel P rises by more than E13's SD and no gated row falls by more than E13's SD (`broken_glass` masks thin too, so tzb pane recall is the row to watch). Cost: ≈ 1.5 GPU hours.
+
+**F2 — intact façades as hard negatives: E15 (code done; notebook §4).**
+- `facade_intact` is now split **by building**: photos are grouped by their Commons title with dates, counters and photo ids removed, and titles that share their first three words or more than half their words are joined (union-find); whole groups go to `train/` with a fixed hash (35%). 441 → **265 test** (242 groups, the gated guard) and **176 train** (134 groups). Over-merging neighbours is the safe direction; a same-building pair the titles miss would leak, and make E15 look better on the test than it is. User-gathered photos have no title and are their own group.
+- `extra_data` gains `negatives: true`: a set whose labels are all empty joins train without adding a class (it refuses a labelled image).
+- `e15_rfdetr_facade_neg.yaml` = E13 + 250 tiles of `facade_intact/train` (≈ 9% of the train list; E4b's 30% cost YOLO most of its recall).
+- **Run only if S3 shows E13 raising false alarms on intact façades** (e.g. intact alarm > 0.3). **Adopt** if `facade_intact` FP/100 falls by more than E13's SD and no gated row gets worse by more than E13's SD. Cost: ≈ 8 GPU hours (3 seeds).
+
+If both P2 and F2 pass, E15 is scored with P2's mask threshold too before it becomes the reference. S4 (a pane classifier on detected crops) stays the fallback for façade false alarms.
+
 ### S4 — Two-stage pane-then-crack (only if S2 does not raise `curtainwall_tzb` pane recall)
 
 Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then classify or segment each pane crop at full resolution. This needs a pane detector, and our sets label broken panes only, so it is the most expensive step. Plan it only if S2 fails.
@@ -133,10 +154,13 @@ Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then
 |---|---|---|---|---|
 | — | Gate with `curtainwall_tzb` | code | — | S0 |
 | — | `curtainwall_test_v2` audit + hole/shattered recall | eval only | — | S1′ |
-| — | `facade_intact` test set (441 photos) | eval only | E7, E13 | S3 |
+| — | `facade_intact` test set (441 photos; 265 after the F2 split) | eval only | E7, E13 | S3 |
 | E14 | E13 + shattered panes pasted into intact façades | 3 | E13 | S2 |
+| — | Pixel tolerance + mask width in the paper-style table | eval only | E7, E13 | P1 |
+| `E13_M<p>` | E13 with masks cut at probability p (0.6/0.7/0.8, picked on valid) | 3 (inference) | E13 | P2 |
+| E15 | E13 + 250 intact-façade tiles (other buildings) as hard negatives | 3 | E13 | F2 |
 
-**Budget:** S1′ done. S3 built; ≈ 1 h of re-scoring (notebook §2). E14 ≈ 1 day of code (paste script), plus ≈ 9 h of GPU (3 runs).
+**Budget:** S1′ done. S3 built; ≈ 1 h of re-scoring (notebook §2, also gives P1). P2 ≈ 1.5 GPU h. E15 ≈ 8 GPU h, only if S3 shows the need. E14 ≈ 1 day of code (paste script), plus ≈ 9 h of GPU (3 runs).
 
 ## 5. Carried over, not planned
 

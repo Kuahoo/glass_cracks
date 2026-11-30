@@ -24,7 +24,8 @@ class FacadeIntactTests(unittest.TestCase):
         root = Path(td)
         src = make_photos(root / "raw", names)
         (root / "review.csv").write_text("file,verdict,reason\n" + review)
-        return F.main(["--src", str(src), "--review", str(root / "review.csv"), "--out", str(root / "fi")]), root / "fi"
+        return F.main(["--src", str(src), "--review", str(root / "review.csv"), "--out", str(root / "fi"),
+                       "--train-frac", "0"]), root / "fi"
 
     def test_kept_photos_get_empty_labels_and_dropped_ones_are_left_out(self):
         with tempfile.TemporaryDirectory() as td:
@@ -59,9 +60,40 @@ class FacadeIntactTests(unittest.TestCase):
             cv2.imwrite(str(src / "big.jpg"), np.zeros((300, 600, 3), np.uint8))
             cv2.imwrite(str(src / "small.jpg"), np.zeros((40, 50, 3), np.uint8))
             (root / "review.csv").write_text("file,verdict,reason\nbig.jpg,keep,x\nsmall.jpg,keep,x\ngone.jpg,drop,x\n")
-            F.main(["--src", str(src), "--review", str(root / "review.csv"), "--out", str(root / "fi"), "--max-side", "120"])
+            F.main(["--src", str(src), "--review", str(root / "review.csv"), "--out", str(root / "fi"), "--max-side", "120",
+                    "--train-frac", "0"])
             self.assertEqual(cv2.imread(str(root / "fi/test/images/big.jpg")).shape[:2], (60, 120))
             self.assertEqual(cv2.imread(str(root / "fi/test/images/small.jpg")).shape[:2], (40, 50))
+
+    def test_building_keys_and_groups(self):
+        self.assertEqual(F.building_key("File:GER Ingolstadt, Auf der Schanz 029.jpg"), "ger ingolstadt auf der schanz")
+        self.assertEqual(F.building_key("File:20051026215DR Dresden Gläserne Manufaktur.jpg"), "dresden gläserne manufaktur")
+        self.assertEqual(F.building_key("File:Am Opernhaus (28) (53678630942).jpg"), "am opernhaus")
+        keys = {"a": "dresden ammonstraße world trade center", "b": "ger dresden world trade center",
+                "c": "torp shopping mall glass facade", "d": "torp shopping mall west part", "e": "kunsthaus bregenz"}
+        g = F.building_groups(keys)
+        self.assertEqual(g["a"], g["b"])
+        self.assertEqual(g["c"], g["d"])
+        self.assertNotEqual(g["a"], g["e"])
+
+    def test_split_keeps_each_building_on_one_side(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            names = [f"p{i}.jpg" for i in range(40)]
+            src = make_photos(root / "raw", names)
+            (root / "review.csv").write_text("file,verdict,reason\n" + "".join(f"{n},keep,x\n" for n in names))
+            # two photos per building
+            (root / "src.csv").write_text("file,commons_title\n" + "".join(
+                f"{n},File:{chr(97 + i // 2) * 4} tower plaza.jpg\n" for i, n in enumerate(names)))
+            F.main(["--src", str(src), "--review", str(root / "review.csv"), "--out", str(root / "fi"),
+                    "--sources", str(root / "src.csv"), "--train-frac", "0.5"])
+            train = {p.name for p in (root / "fi/train/images").iterdir()}
+            test = {p.name for p in (root / "fi/test/images").iterdir()}
+            self.assertEqual(len(train | test), 40)
+            self.assertFalse(train & test)
+            self.assertTrue(train and test)
+            for i in range(0, 40, 2):
+                self.assertEqual(f"p{i}.jpg" in train, f"p{i + 1}.jpg" in train)
 
     def test_registered_as_a_pane_set(self):
         self.assertEqual(P.PANE_SETS["facade_intact"], "extras/facade_intact/test")

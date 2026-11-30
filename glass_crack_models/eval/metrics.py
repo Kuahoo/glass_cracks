@@ -5,11 +5,20 @@ group sums (cluster bootstrap) or from a whole split.
 """
 from __future__ import annotations
 
+import cv2
 import numpy as np
 from skimage.morphology import skeletonize
 
 from glass_crack_models.eval.match import match
 from glass_crack_models.eval.regions import Region, extract_regions, union_mask
+from glass_crack_models.protocol import MATCH_DILATE_PX
+
+_NEAR = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * MATCH_DILATE_PX + 1, 2 * MATCH_DILATE_PX + 1))
+
+
+def near(mask: np.ndarray) -> np.ndarray:
+    """Pixels within MATCH_DILATE_PX of the mask (the mask itself included)."""
+    return cv2.dilate(mask.astype(np.uint8), _NEAR).astype(bool) if mask.any() else mask
 
 
 def image_record(score_map: np.ndarray, gts: list[Region], thr: float, slice_tag: str,
@@ -25,6 +34,8 @@ def image_record(score_map: np.ndarray, gts: list[Region], thr: float, slice_tag
         "tp_strict": strict.tp, "fp_strict": strict.fp, "fn_strict": strict.fn, "tp_pred_strict": strict.tp_pred,
         "inter": int(np.logical_and(pm, gm).sum()), "union": int(np.logical_or(pm, gm).sum()),
         "pred_px": int(pm.sum()), "gt_px": int(gm.sum()), "px": h * w,
+        # tolerance counts (plan V7 P1): predicted pixels near GT, GT pixels near a prediction
+        "pred_px_near": int(np.logical_and(pm, near(gm)).sum()), "gt_px_near": int(np.logical_and(gm, near(pm)).sum()),
         f"images_{slice_tag}": 1, f"fp_{slice_tag}": lenient.fp,
     }
     if crack_label is not None:
@@ -78,6 +89,23 @@ def px_miou(s):
     return (div(inter, union) + div(px - union, px - inter)) / 2 if px else float("nan")
 
 
+# Tolerance-based pixel metrics (plan V7 P1): a pixel within MATCH_DILATE_PX of the other mask counts as matched,
+# as crack-segmentation papers often score thin structures. Reported next to the strict ones, never instead.
+def px_precision_tol(s): return div(s.get("pred_px_near", 0), s.get("pred_px", 0))
+def px_recall_tol(s): return div(s.get("gt_px_near", 0), s.get("gt_px", 0))
+
+
+def px_f1_tol(s):
+    p, r = px_precision_tol(s), px_recall_tol(s)
+    return float("nan") if np.isnan(p) or np.isnan(r) else (0.0 if p + r == 0 else 2 * p * r / (p + r))
+
+
+# Mean width in px of predicted and GT masks: area / skeleton length. A ratio above 1 means the masks are fatter
+# than the labels, which costs pixel precision without any false alarm.
+def pred_width(s): return div(s.get("pred_px", 0), s.get("skel_p", 0))
+def gt_width(s): return div(s.get("gt_px", 0), s.get("skel_g", 0))
+
+
 def px_accuracy(s):
     px = s.get("px", 0)
     return div(px - s.get("union", 0) + s.get("inter", 0), px)
@@ -104,8 +132,11 @@ STATS = {
     "strict_recall": strict_recall, "strict_precision": strict_precision, "cldice": cldice,
     "crack_recall": crack_recall,
     "px_precision": px_precision, "px_recall": px_recall, "px_f1": px_f1, "px_miou": px_miou, "px_accuracy": px_accuracy,
+    "px_precision_tol": px_precision_tol, "px_recall_tol": px_recall_tol, "px_f1_tol": px_f1_tol,
+    "pred_width": pred_width, "gt_width": gt_width,
 }
-PX_STATS = ("px_precision", "px_recall", "px_f1", "px_miou", "px_accuracy")
+PX_STATS = ("px_precision", "px_recall", "px_f1", "px_miou", "px_accuracy", "px_precision_tol", "px_recall_tol", "px_f1_tol")
+WIDTH_STATS = ("pred_width", "gt_width")
 CI_STATS = ("recall", "precision", "mask_iou", "fp100", "fp100_unannotated", "fp100_negdefect")
 
 
