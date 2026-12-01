@@ -8,7 +8,8 @@ facades (reflections, mullions, sealant)? Never used to pick a checkpoint or a t
     outside_fp100   predicted regions with < MIN_REGION_PX inside any pane, per 100 images
     intact_alarm    share of intact images (empty label file) with any predicted region
     pane_recall_<k> pane recall per pane class, for sets whose data.yaml names several classes
-                    (curtainwall_v2: hole / shattered / both, plan V7 S1′)
+                    (curtainwall_v2, curtainwall_tzb_v2: crack / shattered / partial / hole, plan V7 S1″)
+    pane_recall_inscope  pane recall over the IN_SCOPE types together (Elicc's target: cracked glass in the frame)
 """
 from __future__ import annotations
 
@@ -28,8 +29,10 @@ from glass_crack_models.protocol import MIN_REGION_PX, spread
 PANE_SETS = {"curtainwall": "extras/curtainwall_test/test", "broken_pane": "extras/broken_pane/test",
              "curtainwall_tzb": "extras/curtainwall_tzb/test",      # tiaozhanbei (plan V7); skipped until built
              "curtainwall_v2": "extras/curtainwall_test_v2/test",   # audited curtainwall (plan V7 S1′)
+             "curtainwall_tzb_v2": "extras/curtainwall_tzb_v2/test",  # audited curtainwall_tzb (plan V7 S1″)
              "facade_intact": "extras/facade_intact/test"}          # intact glass facades, false alarms (V7 S3)
 METRICS = ("pane_recall", "outside_fp100", "intact_alarm")
+IN_SCOPE = ("crack", "shattered", "partial")   # damage types Elicc cares about; `hole` is reported only
 
 
 def read_panes(label: Path) -> list[np.ndarray]:
@@ -112,4 +115,7 @@ def pane_summary(items: list[dict], maps: dict, thr: float, n_boot: int) -> dict
         kind = key.split(":", 1)[1]
         out[f"pane_recall_{kind}"] = div(total[f"hits:{kind}"], total[key])
         out[f"panes_{kind}"] = total[key]
+    if n := sum(total.get(f"panes:{k}", 0) for k in IN_SCOPE):
+        out["pane_recall_inscope"] = div(sum(total.get(f"hits:{k}", 0) for k in IN_SCOPE), n)
+        out["panes_inscope"] = n
     return out

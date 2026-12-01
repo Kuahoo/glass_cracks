@@ -57,7 +57,7 @@ Each entry now has a **Check** line. The original list was machine-generated, so
 ### 6. An Iterative Up-Sampling Convolutional Neural Network for Glass Curtain Crack Detection Using Unmanned Aerial Vehicles
 - **Year:** 2024
 - **Journal:** *Journal of Building Engineering*
-- **Summary:** One of the most directly relevant papers for UAV glass crack segmentation. Introduces a glass-curtain-crack dataset and a CNN-based iterative up-sampling segmentation method for UAV imagery (ResNet backbone, region proposals + RoIAlign, iterative up-sampling mask head). Reports accuracy 99.89%, precision 91.1%, recall 72.1%, F1 79.7%, mIoU 78.7% against SOLO, Swin, Mask R-CNN and ConvNeXt V2. Neither code nor data is public. Reproduced as E12 in plan V6.
+- **Summary:** One of the most directly relevant papers for UAV glass crack segmentation. Introduces a glass-curtain-crack dataset and a CNN-based iterative up-sampling segmentation method for UAV imagery (ResNet backbone, region proposals + RoIAlign, iterative up-sampling mask head). Reports accuracy 99.89%, precision 91.1%, recall 72.1%, F1 79.7%, mIoU 78.7% against SOLO, Swin, Mask R-CNN and ConvNeXt V2. Neither code nor data is public. Its head (§2.3, Fig. 5) is point-based refinement (PointRend-style): plan V6's E12 is a deconvolution stand-in for it, plan V7's E12p the head as described (backbone, input size and schedule not copied).
 - **Link:** https://doi.org/10.1016/j.jobe.2024.110814
 - **Check:** ✅ Verified: title found at the publisher or an index (Nov 2026).
 

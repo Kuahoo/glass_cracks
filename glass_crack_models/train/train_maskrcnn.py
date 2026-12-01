@@ -5,15 +5,18 @@
 
 #6 (GlassCurtainCrackNet) is a two-stage instance segmenter: ResNet backbone, region proposals + RoIAlign,
 and an iterative up-sampling mask head. E12a is the stock Mask R-CNN it compares against (28x28 masks);
-E12 swaps in `mask_head: iterative_up` (28 -> 56 -> 112). torchvision sizes the mask targets from the
-predictor's output, so the head is the only change.
+E12 swaps in `mask_head: iterative_up` (28 -> 56 -> 112), a learned deconvolution stand-in. torchvision sizes
+the mask targets from the predictor's output, so the head is the only change. E12p (`mask_head: point_refine`)
+is the head as #6 describes it: 2x bilinear up-sampling, then a small fully connected network re-predicts the
+most uncertain points from the mask and the backbone's P2 features (PointRend), 28 -> 56 -> 112 -> 224.
+Backbone and schedule stay as in E12a, so E12a / E12 / E12p differ in the mask head only.
 
 Same data as Track C: the glass `weighting` list (with repeats) for train, valid for checkpoint selection
 (best valid Dice of the linear-defect union at score >= 0.5), test untouched. Runs land in
 OUT_ROOT/runs/<exp_id>_s<seed>/ with experiment.json (`track: D`), last.pth (resume) and best.pth.
 Re-running the same command resumes, or only re-scores if training already finished.
 
-Config keys: mask_head (stock | iterative_up), epochs, lr_steps, batch, lr, weight_decay, workers, coco (false: no
+Config keys: mask_head (stock | iterative_up | point_refine), epochs, lr_steps, batch, lr, weight_decay, workers, coco (false: no
 COCO init, e.g. offline smoke), plus `dataset`/`weighting`/`labels` as in train_rfdetr.
 """
 from __future__ import annotations
@@ -26,6 +29,7 @@ import cv2
 import numpy as np
 import torch
 from torch import nn
+from torchvision.models.detection.roi_heads import RoIHeads, fastrcnn_loss, maskrcnn_loss
 
 from glass_crack_models.data.rasterize import polygon_to_mask, read_yolo, semantic_mask
 from glass_crack_models.infer.predictors import eval_class_sources, torch_device
@@ -59,6 +63,161 @@ class IterativeUpMaskPredictor(nn.Module):
         return self.logits(self.up(x))
 
 
+# E12p: #6's head as the paper describes it (Fig. 5): up-sample the coarse mask 2x bilinearly, pick points, and
+# re-predict each point with a small fully connected network from the up-sampled mask and backbone features.
+# This is PointRend (Kirillov et al., CVPR 2020); its Mask R-CNN settings are used where #6 gives none.
+POINT_TRAIN = 14 * 14        # points per RoI in training
+POINT_OVERSAMPLE = 3         # draw 3x random points, keep the most uncertain ...
+POINT_IMPORTANCE = 0.75      # ... 75% of them, the rest uniform
+POINT_STEPS = 3              # inference: 28 -> 56 -> 112 -> 224
+POINT_INFER = 28 * 28        # points re-predicted per step
+FINE_LEVEL, FINE_STRIDE = "0", 4   # FPN P2: the finest backbone features
+
+
+class PointHead(nn.Module):
+    """Per-point MLP (1x1 Conv1d): fine features + the coarse class logits at the point, which are fed again
+    into every layer (PointRend). in: fine [R, C, N], coarse [R, K, N]; out: logits [R, K, N]."""
+
+    def __init__(self, in_channels: int, num_classes: int, hidden: int = 256, layers: int = 3):
+        super().__init__()
+        self.fcs, c = nn.ModuleList(), in_channels + num_classes
+        for _ in range(layers):
+            self.fcs.append(nn.Conv1d(c, hidden, 1))
+            c = hidden + num_classes
+        self.out = nn.Conv1d(c, num_classes, 1)
+        for fc in self.fcs:
+            nn.init.kaiming_normal_(fc.weight, mode="fan_out", nonlinearity="relu")
+            nn.init.zeros_(fc.bias)
+        nn.init.normal_(self.out.weight, std=0.001)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, fine, coarse):
+        x = fine
+        for fc in self.fcs:
+            x = nn.functional.relu(fc(torch.cat([x, coarse], 1)))
+        return self.out(torch.cat([x, coarse], 1))
+
+
+def sample_coarse(logits: torch.Tensor, uv: torch.Tensor) -> torch.Tensor:
+    """logits [R, K, S, S] over each box; uv [R, N, 2] in box coordinates [0, 1] -> [R, K, N] (bilinear)."""
+    out = nn.functional.grid_sample(logits, uv[:, :, None] * 2 - 1, align_corners=False)
+    return out[..., 0]
+
+
+def box_to_image(boxes: torch.Tensor, uv: torch.Tensor) -> torch.Tensor:
+    """boxes [R, 4] (x0, y0, x1, y1), uv [R, N, 2] -> image coordinates [R, N, 2]."""
+    return boxes[:, None, :2] + uv * (boxes[:, None, 2:] - boxes[:, None, :2])
+
+
+def sample_fine(fmap: torch.Tensor, boxes: list[torch.Tensor], uv: torch.Tensor) -> torch.Tensor:
+    """Backbone features at box points. fmap [B, C, h, w] at FINE_STRIDE; boxes per image; uv [sum R, N, 2]
+    -> [sum R, C, N] (bilinear, so a point between feature cells mixes them)."""
+    out, start = [], 0
+    h, w = fmap.shape[-2:]
+    for i, b in enumerate(boxes):
+        r = len(b)
+        if not r:
+            continue
+        xy = box_to_image(b, uv[start:start + r])
+        grid = torch.stack([xy[..., 0] / (FINE_STRIDE * w), xy[..., 1] / (FINE_STRIDE * h)], -1) * 2 - 1
+        f = nn.functional.grid_sample(fmap[i:i + 1], grid.reshape(1, -1, 1, 2).to(fmap.dtype), align_corners=False)
+        out.append(f[0, :, :, 0].reshape(fmap.shape[1], r, -1).permute(1, 0, 2))
+        start += r
+    return torch.cat(out) if out else fmap.new_zeros((0, fmap.shape[1], uv.shape[1]))
+
+
+def uncertain_cells(logits: torch.Tensor, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """logits [R, 1, S, S] -> (flat indices [R, n], uv centres [R, n, 2]) of the n cells closest to 0."""
+    s = logits.shape[-1]
+    idx = (-logits.reshape(len(logits), -1).abs()).topk(min(n, s * s), 1).indices
+    uv = torch.stack([(idx % s).to(logits.dtype) + 0.5, (idx // s).to(logits.dtype) + 0.5], -1) / s
+    return idx, uv
+
+
+class PointRefineRoIHeads(RoIHeads):
+    """torchvision RoIHeads whose mask branch adds #6's point refinement on top of the stock 28x28 coarse head.
+
+    Training: the usual mask loss on the coarse 28x28 logits, plus `loss_mask_point`, a BCE at POINT_TRAIN points
+    per positive RoI (mostly the coarse mask's most uncertain points), against the full-resolution GT mask.
+    Inference: POINT_STEPS rounds of 2x bilinear up-sampling, each re-predicting the POINT_INFER most uncertain
+    cells, so masks come out 224x224 per box. Boxes and classes are the stock RoIHeads code."""
+
+    def forward(self, features, proposals, image_shapes, targets=None):
+        if self.training:
+            proposals, matched_idxs, labels, regression_targets = self.select_training_samples(proposals, targets)
+        box_features = self.box_head(self.box_roi_pool(features, proposals, image_shapes))
+        class_logits, box_regression = self.box_predictor(box_features)
+        if self.training:
+            loss_cls, loss_box = fastrcnn_loss(class_logits, box_regression, labels, regression_targets)
+            pos = [torch.where(lab > 0)[0] for lab in labels]
+            boxes = [p[i] for p, i in zip(proposals, pos)]
+            matched = [m[i] for m, i in zip(matched_idxs, pos)]
+            gt_masks, gt_labels = [t["masks"] for t in targets], [t["labels"] for t in targets]
+            coarse = self.coarse_logits(features, boxes, image_shapes)
+            return [], {"loss_classifier": loss_cls, "loss_box_reg": loss_box,
+                        "loss_mask": maskrcnn_loss(coarse, boxes, gt_masks, gt_labels, matched),
+                        "loss_mask_point": self.point_loss(features, coarse, boxes, gt_masks, gt_labels, matched)}
+        boxes, scores, labels = self.postprocess_detections(class_logits, box_regression, proposals, image_shapes)
+        coarse = self.coarse_logits(features, boxes, image_shapes)
+        probs = self.refine(features, coarse, boxes, torch.cat(labels)).sigmoid().split([len(b) for b in boxes])
+        return [{"boxes": b, "labels": lab, "scores": s, "masks": m}
+                for b, lab, s, m in zip(boxes, labels, scores, probs)], {}
+
+    def coarse_logits(self, features, boxes, image_shapes):
+        return self.mask_predictor(self.mask_head(self.mask_roi_pool(features, boxes, image_shapes)))
+
+    def point_logits(self, features, coarse, boxes, uv, labels):
+        """The point head's logit for each RoI's own class at uv -> [R, N]."""
+        fine = sample_fine(features[FINE_LEVEL], boxes, uv)
+        out = self.point_head(fine, sample_coarse(coarse, uv).to(fine.dtype))
+        return out[torch.arange(len(labels), device=out.device), labels]
+
+    def point_loss(self, features, coarse, boxes, gt_masks, gt_labels, matched):
+        r = len(coarse)
+        if not r:
+            return coarse.sum() * 0
+        labels = torch.cat([lab[m] for lab, m in zip(gt_labels, matched)])
+        rows = torch.arange(r, device=coarse.device)
+        with torch.no_grad():   # PointRend point selection: oversample, keep the most uncertain, add uniform
+            cand = torch.rand(r, POINT_OVERSAMPLE * POINT_TRAIN, 2, device=coarse.device)
+            unc = -sample_coarse(coarse.float(), cand)[rows, labels].abs()
+            k = int(POINT_IMPORTANCE * POINT_TRAIN)
+            top = unc.topk(k, 1).indices
+            uv = torch.cat([cand.gather(1, top[..., None].expand(-1, -1, 2)),
+                            torch.rand(r, POINT_TRAIN - k, 2, device=coarse.device)], 1)
+            target, start = [], 0
+            for b, gm, m in zip(boxes, gt_masks, matched):
+                n = len(b)
+                if not n:
+                    continue
+                xy = box_to_image(b, uv[start:start + n])
+                hh, ww = gm.shape[-2:]
+                x = xy[..., 0].floor().long().clamp(0, ww - 1)
+                y = xy[..., 1].floor().long().clamp(0, hh - 1)
+                target.append(gm[m[:, None].expand_as(x), y, x].float())
+                start += n
+            target = torch.cat(target)
+        logits = self.point_logits(features, coarse, boxes, uv, labels)
+        return nn.functional.binary_cross_entropy_with_logits(logits.float(), target)
+
+    def refine(self, features, coarse, boxes, labels):
+        """Coarse [R, K, 28, 28] -> refined logits of each RoI's class [R, 1, 28 * 2**POINT_STEPS, same]."""
+        logits = coarse[torch.arange(len(labels), device=coarse.device), labels][:, None]
+        for _ in range(POINT_STEPS):
+            logits = nn.functional.interpolate(logits, scale_factor=2, mode="bilinear", align_corners=False)
+            if not len(labels):
+                continue
+            s = logits.shape[-1]
+            idx, uv = uncertain_cells(logits, POINT_INFER)
+            flat = logits.reshape(len(labels), -1).scatter(
+                1, idx, self.point_logits(features, coarse, boxes, uv, labels).to(logits.dtype))
+            logits = flat.reshape(len(labels), 1, s, s)
+        return logits
+
+
+MASK_HEADS = ("stock", "iterative_up", "point_refine")
+
+
 def build_model(num_classes: int, mask_head: str = "stock", coco: bool = True):
     """`num_classes` excludes background. COCO-initialised, with fresh box and mask predictors."""
     from torchvision.models.detection import MaskRCNN_ResNet50_FPN_V2_Weights, maskrcnn_resnet50_fpn_v2
@@ -68,12 +227,16 @@ def build_model(num_classes: int, mask_head: str = "stock", coco: bool = True):
                                      weights_backbone=None, min_size=IMGSZ, max_size=IMGSZ)
     n = num_classes + 1
     model.roi_heads.box_predictor = FastRCNNPredictor(model.roi_heads.box_predictor.cls_score.in_features, n)
-    if mask_head == "stock":
+    if mask_head in ("stock", "point_refine"):
         model.roi_heads.mask_predictor = MaskRCNNPredictor(256, 256, n)
     elif mask_head == "iterative_up":
         model.roi_heads.mask_predictor = IterativeUpMaskPredictor(256, n)
     else:
-        raise ValueError(f"unknown mask_head {mask_head!r}")
+        raise ValueError(f"unknown mask_head {mask_head!r}; one of {MASK_HEADS}")
+    if mask_head == "point_refine":
+        # Keep every COCO-initialised RoIHeads part; only the mask branch's forward changes, plus the point MLP.
+        model.roi_heads.__class__ = PointRefineRoIHeads
+        model.roi_heads.point_head = PointHead(model.backbone.out_channels, n)
     return model
 
 

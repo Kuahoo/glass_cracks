@@ -289,30 +289,33 @@ class CompareRunsTests(unittest.TestCase):
         self.assertEqual(agg["E3"]["x"][2], 1)
 
     def test_gate_plan_v7_rule(self):
-        """curtainwall_tzb pane recall decides; curtainwall_v2 recall (mostly holes) and AGDD are shown only;
+        """curtainwall_tzb_v2 in-scope recall decides; curtainwall_v2 recall (mostly holes) and AGDD are shown only;
         guards on glass recall and the FP rates of both pane sets and facade_intact (S3); a run missing a gated
         metric is incomplete."""
         from glass_crack_models.eval import compare_runs as C
 
         def exp(cw, tzb, r85=0.876, fp=4.7, fp_tzb=4.7, agdd=0.379, fp_intact=20.0):
-            return {"panes_curtainwall_v2_pane_recall": (cw, 0.014, 3), "panes_curtainwall_tzb_pane_recall": (tzb, 0.021, 3),
+            return {"panes_curtainwall_v2_pane_recall": (cw, 0.014, 3), "panes_curtainwall_tzb_v2_pane_recall_inscope": (tzb, 0.018, 3),
                     "test_recall@p0.85": (r85, 0.011, 3), "panes_curtainwall_v2_outside_fp100": (fp, 0.7, 3),
-                    "panes_curtainwall_tzb_outside_fp100": (fp_tzb, 0.8, 3),
+                    "panes_curtainwall_tzb_v2_outside_fp100": (fp_tzb, 1.0, 3),
                     "agdd_images_crack_recall@op": (agdd, 0.103, 3),
                     "panes_facade_intact_outside_fp100": (fp_intact, 3.0, 3)}
-        agg = {"E13": exp(0.113, 0.525),
-               "only_tzb_up": exp(0.113, 0.600, agdd=0.1),        # tzb rises, AGDD falls: adopt
-               "v2_down": exp(0.050, 0.700),                       # tzb rises, holes set falls: still adopt
-               "only_v2_up": exp(0.300, 0.520),                    # only the holes set rises: reject
-               "noisy": exp(0.300, 0.700, fp_tzb=9.0),             # recall bought with tzb false alarms: reject
-               "glass_worse": exp(0.300, 0.700, r85=0.80),         # merged glass recall falls: reject
-               "intact_noisy": exp(0.113, 0.700, fp_intact=40.0),  # alarms on intact façades: reject
-               "no_intact": {k: v for k, v in exp(0.1, 0.7).items() if "facade_intact" not in k},
-               "no_tzb": {k: v for k, v in exp(0.3, 0.7).items() if "tzb" not in k}}
+        agg = {"E13": exp(0.113, 0.856),
+               "only_tzb_up": exp(0.113, 0.900, agdd=0.1),        # tzb rises, AGDD falls: adopt
+               "v2_down": exp(0.050, 0.900),                       # tzb rises, holes set falls: still adopt
+               "only_v2_up": exp(0.300, 0.850),                    # only the holes set rises: reject
+               "noisy": exp(0.300, 0.900, fp_tzb=9.0),             # recall bought with tzb false alarms: reject
+               "glass_worse": exp(0.300, 0.900, r85=0.80),         # merged glass recall falls: reject
+               "intact_noisy": exp(0.113, 0.900, fp_intact=40.0),  # alarms on intact façades: reject
+               "no_intact": {k: v for k, v in exp(0.1, 0.9).items() if "facade_intact" not in k},
+               "no_tzb": {k: v for k, v in exp(0.3, 0.9).items() if "tzb" not in k},   # not re-scored on v2
+               "old_tzb_only": {**{k: v for k, v in exp(0.3, 0.9).items() if "tzb" not in k},
+                                "panes_curtainwall_tzb_pane_recall": (0.9, 0.02, 3)}}
         rows = {ln.split(" | ")[0].strip("| "): ln for ln in C.gate(agg, "E13").splitlines()
                 if ln.startswith("| ") and not ln.startswith("| Experiment") and not ln.startswith("|---")}
         want = {"only_tzb_up": "**adopt**", "v2_down": "**adopt**", "only_v2_up": "reject", "noisy": "reject",
-                "glass_worse": "reject", "intact_noisy": "reject", "no_intact": "incomplete", "no_tzb": "incomplete"}
+                "glass_worse": "reject", "intact_noisy": "reject", "no_intact": "incomplete", "no_tzb": "incomplete",
+                "old_tzb_only": "incomplete"}
         for name, verdict in want.items():
             self.assertTrue(rows[name].endswith(f"{verdict} |"), (name, rows[name]))
         self.assertNotIn("E13", rows)

@@ -33,17 +33,19 @@ R1C's small curtain-wall gain, plus its AGDD recovery (+0.218), shows that scale
 
 ## 2. Adoption rule from V7 on (`compare_runs --gate E13`)
 
-Same as V6 §9, with the target moved to the set that shows skyscraper-type damage. `curtainwall_v2` is 58% holes (57 of 98 panes), so its recall is shown but does not decide; its false alarms are still guarded:
+Same as V6 §9, with the target moved to the set that shows skyscraper-type damage. Since 2026-11-30 (after the S1″ audit) the target is the audited tzb set's **in-scope** recall: cracked glass still in the frame, holes left out. `curtainwall_v2` is mostly holes (57 of 98 panes), so its recall is shown but does not decide; its false alarms are still guarded:
 
 | Role | Metric | Condition vs the reference |
 |---|---|---|
-| Target | `curtainwall_tzb` pane recall (854 cracked/shattered panes) | rises by more than the reference's SD |
+| Target | `curtainwall_tzb_v2` in-scope pane recall (473 panes: crack + shattered + partial; E13 0.856 ± 0.018) | rises by more than the reference's SD |
 | Guard | merged test recall @ P≥0.85 | does not fall by more than the reference's SD |
-| Guard | outside FP/100 on `curtainwall_v2` and `curtainwall_tzb` | does not rise by more than the reference's SD |
+| Guard | outside FP/100 on `curtainwall_v2` and `curtainwall_tzb_v2` | does not rise by more than the reference's SD |
 | Guard | FP/100 on `facade_intact` test (265 intact glass façades, S3; split by building, F2) | does not rise by more than the reference's SD |
-| Shown | `curtainwall_v2` pane recall (mostly holes), AGDD `images/` crack recall, intact alarm on `curtainwall_v2` (12 images) and `facade_intact` (265 photos) | not gated |
+| Shown | `curtainwall_tzb_v2` crack and partial recall (E13's weak types), `curtainwall_v2` pane recall (mostly holes), AGDD `images/` crack recall, intact alarm on `curtainwall_v2` (12 images) and `facade_intact` (265 photos) | not gated |
 
 **Precision steps** (P2, F2) only have to hold the target, not raise it. `compare_runs` still prints its usual verdict (which asks for a rise), so for them the rows decide: the precision metric they target improves by more than the reference's SD, and no gated row gets worse by more than the reference's SD.
+
+Runs not yet scored on the v2 sets show "incomplete": re-score from cache (notebook §1b). The unaudited `curtainwall_tzb` is still scored and listed, not gated.
 
 Both curtain-wall sets stay test-only. Training on any part of tiaozhanbei would turn `curtainwall_tzb` into an in-distribution set, as happened to `broken_pane`.
 
@@ -81,6 +83,49 @@ E13 still passes the §2 gate against E7 on the audited set (+0.051 on `curtainw
 S1′ showed E13 misses every hole pane. Holes do happen but are uncommon on commercial buildings, so no step targets them now; `curtainwall_v2 hole` recall stays in every report, and S2′ can return if that changes. Any future source needs close-ups where the window damage is visible. The Ukrainian Building Damage Assessment System (Kaggle; war-damaged, largely destroyed buildings, windows 30–100 px wide) was considered for it and rejected.
 
 
+### S1″ — Tag `curtainwall_tzb` by damage type (2026-11-30; laptop, human tagging)
+
+**Why.** A per-pane diagnostic of E13 on `curtainwall_tzb` (cached maps, 3 seeds; scripts and outputs in `outputs/audit/curtainwall_tzb/e13_diag/`) found:
+
+- **Not a threshold problem.** 72% of missed panes have a maximum score < 0.05 inside the pane. Lowering the threshold from 0.4 to 0.2 adds 0.04 pane recall for +2.1 outside FP/100; at 0.05 recall is 0.655 for 17.4 FP/100.
+- **All or nothing per photo.** E13 finds every pane in 408 of 633 photos and none in 217 (seed 0); 383 panes are hit by all 3 seeds, 338 by none.
+- **The misses are mostly holes.** A 48-photo random sample of all-miss photos, by eye: about 60% holes or knocked-out windows (old industrial and residential buildings, stock photos), about 20% in-scope cracked glass (radial impact cracks on clear glass, best scores 0.04–0.32; shattered panes in multi-pane façade views), about 15–20% doubtful labels (boxes on blank wall, news photos with red circles, near-duplicates). The hits are close-up, single-pane, fully crazed tempered glass, like `broken_pane`.
+- Pane size looks decisive (side > 0.7 of the image: recall 0.84; 0.1–0.3: about 0.13), but small panes are mostly in multi-window hole photos, so size and damage type are confounded until the set is tagged.
+
+So 0.525 mixes in-scope damage with hole-type damage that S1′ showed E13 never finds. The target cannot tell E14 apart from "no change" while half of it is holes.
+
+**Steps.**
+1. Draft (done): `outputs/audit/curtainwall_tzb/instances/` (72 sheets, 854 panes) and `tzb_draft.csv`, every row `ok`, damage blank. The draft is **blind**: no E13 score or hit is shown, so the tags do not follow the model.
+2. Tag every pane in `verdict_ui` with **one damage type** (scheme revised 2026-11-30, below); verdict `d` delete for a bad outline (blank wall, intact pane, collage strip), `w` redraw. Export to `docs/audit/tzb_decisions.csv`; redraws via `redraw_ui.py` into `docs/audit/tzb_redraws.json`.
+3. Build `curtainwall_tzb_v2` with `audit_panes --src … --out … --drop-emptied` (registered in `PANE_SETS`); zip it for TIDE and re-score E7/E13 with `--reuse-cache` (CPU).
+
+**Damage types (revised 2026-11-30).** S1′'s hole / shattered / both had no place for a plain crack, so cracks were tagged shattered. Damage type is a tag, not a model class: the model keeps one `broken_glass` class (as #6 keeps one `crack` class and uses its simple / complex / reflection types only to break down results); `audit_panes` writes the type as the test label's class id so the pane metrics report recall per type. One type per pane:
+
+| Key | Type | Looks like | In scope |
+|---|---|---|---|
+| 1 | `crack` | all glass in the frame; you can trace each crack line (one line, a few branches, a star with a few arms) | yes |
+| 2 | `shattered` | all glass in the frame; too many lines to trace (crazed, spiderweb with rings, tempered-glass "dice", whitened) | yes |
+| 3 | `partial` | some glass gone, cracked glass still covers a visible part of the frame (S1′'s `both`, read as `partial`) | yes |
+| 4 | `hole` | glass gone: empty or boarded frame, at most a few shards at the edges | no, reported only |
+| 5 | `none` | intact; use with `d` delete | — |
+
+Decide in this order: (1) a damaged glass pane at all? if not `d`; wrong outline `w`. (2) Glass missing? with cracked glass left → `partial`, without → `hole`. (3) All glass there: can you count the cracks in about 10 seconds? yes → `crack`, no → `shattered`. Can't tell crack from shattered (small pane in a wide view): `shattered` plus a note, so the in-scope total stays right. In `verdict_ui`, filter `f` → "damage: …" re-checks one type at a time; the class picker is hidden for single-class sets. `curtainwall_v2`: only its 5 `shattered` panes need a second look (crack or shattered); hole and both carry over. Rebuild both v2 sets after tagging; `panes.py` reports `pane_recall_<type>` and `pane_recall_inscope` (`IN_SCOPE` = crack + shattered + partial).
+
+**Result (2026-11-30).** All 854 tzb outlines reviewed (`docs/audit/tzb_decisions.csv`, no redraws): 637 kept, 217 deleted. 76 images had every outline deleted. Most of them still show damage (holes in old non-curtain-wall buildings, a few real cracks; sheets in `outputs/audit/curtainwall_tzb/intact_check/`), so "delete" there meant out of scope, not intact. Built with `--drop-emptied`, which leaves them out (false alarms on intact glass are measured on `facade_intact`). `curtainwall_tzb_v2`: 557 images, 637 panes. E13 from cached maps (3 seeds, frozen thresholds):
+
+| Type | Panes | E13 recall |
+|---|---|---|
+| shattered | 340 | 0.926 ± 0.011 |
+| crack | 40 | 0.692 ± 0.104 |
+| partial | 93 | 0.667 ± 0.022 |
+| hole | 164 | 0.043 ± 0.027 |
+| **in scope** | **473** | **0.856 ± 0.018** |
+| (unaudited `curtainwall_tzb`, all 854) | | 0.525 ± 0.021 |
+
+Outside FP/100 4.0 ± 1.0 (4.7 on the unaudited set). With the 76 images kept as intact it was 7.5 and intact alarm 0.22, mostly E13 finding the out-of-scope damage. So the old 0.525 was mostly holes and bad outlines: E13 already finds 86% of in-scope panes. The misses are crack (noisy: 40 panes) and partial, not shattered; E14 (S2) should target those. One pane left untagged in review (sheet 48 cell 8, crazed glass round a small hole) was set to `partial`. E7 has no cached tzb maps; it is scored on TIDE (notebook §1b).
+
+**Gate change (in force 2026-11-30).** 473 in-scope panes with a seed SD of 0.018, so §2's target is now `curtainwall_tzb_v2` `pane_recall_inscope`, and its outside FP/100 replaces the unaudited set's as a guard; tzb_v2 crack and partial recall are shown.
+
 ### S0 — Gate and housekeeping (code, laptop, ~1 h)
 
 1. `compare_runs.gate`: add the `curtainwall_tzb` target and guard from §2. Keep the table layout; add two columns.
@@ -107,7 +152,7 @@ E13 learned shattered panes from close and mid-range photos (`broken_pane`). Pas
 - Code: one script, `data/paste_panes.py`, writing a YOLO-seg folder that `extra_data` reads as it is. No new training code.
 - Never paste from tiaozhanbei or skyvision: both are test sets.
 
-**Gate:** §2 vs E13 (`curtainwall_tzb` pane recall up; glass recall and façade false alarms held).
+**Gate:** §2 vs E13 (`curtainwall_tzb_v2` in-scope recall up, crack and partial recall the rows to watch; glass recall and façade false alarms held).
 
 ### S3 — Intact glass façades as a false-alarm guard (built 2026-11-29; re-score pending)
 
@@ -134,7 +179,7 @@ Two precisions, two causes.
 
 **P1 — measure (code done; read in notebook §2).** `image_record` now also counts predicted pixels within `MATCH_DILATE_PX` (3 px) of a GT pixel and the reverse, giving `px_precision_tol`, `px_recall_tol`, `px_f1_tol`; and mean mask width (area / skeleton length) of predictions and labels, `pred_width` and `gt_width`. They are in the paper-style table of `compare_runs`. Tolerant scores are reported next to the strict ones, never instead. **Read:** if `Pixel P ±3 px` is far above `Pixel P` and `Pred width` > `GT width`, the gap is mask edges (P2); if tolerant precision is also low, it is false regions.
 
-**P2 — thinner masks, inference only (code done; notebook §3).** RF-DETR cuts each instance mask at probability 0.5 (logit 0, fixed inside rfdetr 1.12's `PostProcess`). `run_eval --mask-thr p` shifts the logits so the cut is at p (`infer/predictors.rfdetr_mask_threshold`, RF-DETR only). Sweep p ∈ {0.6, 0.7, 0.8} on E13 seed 0 **valid** (pick by valid pixel F1), then run the pick on 3 seeds over every set (`E13_M<p>`). **Adopt** as E13's inference setting if test pixel P rises by more than E13's SD and no gated row falls by more than E13's SD (`broken_glass` masks thin too, so tzb pane recall is the row to watch). Cost: ≈ 1.5 GPU hours.
+**P2 — thinner masks, inference only (code done; notebook §3).** RF-DETR cuts each instance mask at probability 0.5 (logit 0, fixed inside rfdetr 1.12's `PostProcess`). `run_eval --mask-thr p` shifts the logits so the cut is at p (`infer/predictors.rfdetr_mask_threshold`, RF-DETR only). Sweep p ∈ {0.6, 0.7, 0.8} on E13 seed 0 **valid** (pick by valid pixel F1), then run the pick on 3 seeds over every set (`E13_M<p>`). **Adopt** as E13's inference setting if test pixel P rises by more than E13's SD and no gated row falls by more than E13's SD (`broken_glass` masks thin too, so tzb_v2 in-scope recall is the row to watch). Cost: ≈ 1.5 GPU hours.
 
 **F2 — intact façades as hard negatives: E15 (code done; notebook §4).**
 - `facade_intact` is now split **by building**: photos are grouped by their Commons title with dates, counters and photo ids removed, and titles that share their first three words or more than half their words are joined (union-find); whole groups go to `train/` with a fixed hash (35%). 441 → **265 test** (242 groups, the gated guard) and **176 train** (134 groups). Over-merging neighbours is the safe direction; a same-building pair the titles miss would leak, and make E15 look better on the test than it is. User-gathered photos have no title and are their own group.
@@ -144,7 +189,18 @@ Two precisions, two causes.
 
 If both P2 and F2 pass, E15 is scored with P2's mask threshold too before it becomes the reference. S4 (a pane classifier on detected crops) stays the fallback for façade false alarms.
 
-### S4 — Two-stage pane-then-crack (only if S2 does not raise `curtainwall_tzb` pane recall)
+### R1′ — E12p: #6's mask head as the paper describes it (2026-11-30; code done, notebook §5)
+
+V6's E12 was a stand-in for #6's head, not a copy. #6 (§2.3, Fig. 5) up-samples the coarse mask 2× bilinearly, then **picks points and re-predicts each one with a small fully connected network**, from the up-sampled mask and backbone features, repeating until the final resolution. That is PointRend (Kirillov et al. 2020). E12 instead runs learned transposed convolutions over the whole mask and never goes back to the backbone. So V6's "E12 = #6 reproduced" overstated it.
+
+- **E12p** (`e12p_maskrcnn_point.yaml`, `mask_head: point_refine`): stock 28×28 coarse head plus a point MLP (3 × 256, coarse class logits fed into every layer) reading FPN P2 at each point.
+  - Training: the coarse mask loss plus a point BCE at 196 points per RoI (3× oversampled, 75% most uncertain, 25% uniform; PointRend's Mask R-CNN settings, since #6 gives none), against the full-resolution GT.
+  - Inference: 28 → 56 → 112 → 224, re-predicting the 784 most uncertain cells per step.
+- **Only the head changes**: R50-FPN v2, 640 px, 26 epochs, as E12a/E12. #6 also used ResNet-101, about 1333 × 800 inputs and about 360 epochs; those are not copied, so E12a / E12 / E12p stay a clean head comparison.
+- **Read:** the head counts as reproduced if E12p beats E12a on pixel F1 by more than 1 SD (#6's claim). Also against E12, to see if the faithful head is worth more than the stand-in. Mask R-CNN is not expected to pass the E13 gate (E12 fired everywhere on panes); E12p is a literature check, not a candidate.
+- Cost: ≈ 3.5 GPU h (3 seeds; the point head adds a little to E12's ≈ 1 h per run).
+
+### S4 — Two-stage pane-then-crack (only if S2 does not raise `curtainwall_tzb_v2` in-scope recall)
 
 Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then classify or segment each pane crop at full resolution. This needs a pane detector, and our sets label broken panes only, so it is the most expensive step. Plan it only if S2 fails.
 
@@ -156,11 +212,13 @@ Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then
 | — | `curtainwall_test_v2` audit + hole/shattered recall | eval only | — | S1′ |
 | — | `facade_intact` test set (441 photos; 265 after the F2 split) | eval only | E7, E13 | S3 |
 | E14 | E13 + shattered panes pasted into intact façades | 3 | E13 | S2 |
+| — | `curtainwall_tzb_v2`: tzb panes tagged hole / shattered / both, bad outlines removed | eval only | E7, E13 | S1″ |
 | — | Pixel tolerance + mask width in the paper-style table | eval only | E7, E13 | P1 |
 | `E13_M<p>` | E13 with masks cut at probability p (0.6/0.7/0.8, picked on valid) | 3 (inference) | E13 | P2 |
 | E15 | E13 + 250 intact-façade tiles (other buildings) as hard negatives | 3 | E13 | F2 |
+| E12p | E12a + #6's point-refinement head (PointRend, 28 → 224) | 3 | E12a, E12 | R1′ |
 
-**Budget:** S1′ done. S3 built; ≈ 1 h of re-scoring (notebook §2, also gives P1). P2 ≈ 1.5 GPU h. E15 ≈ 8 GPU h, only if S3 shows the need. E14 ≈ 1 day of code (paste script), plus ≈ 9 h of GPU (3 runs).
+**Budget:** S1′ done. S3 built; ≈ 1 h of re-scoring (notebook §2, also gives P1). P2 ≈ 1.5 GPU h. E15 ≈ 8 GPU h, only if S3 shows the need. E12p ≈ 3.5 GPU h. E14 ≈ 1 day of code (paste script), plus ≈ 9 h of GPU (3 runs).
 
 ## 5. Carried over, not planned
 

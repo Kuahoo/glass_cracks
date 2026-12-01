@@ -1,0 +1,7 @@
+# E12p (plan V7): E12a with #6's mask head as the paper describes it (Fig. 5): 2x bilinear up-sampling, then a
+# small fully connected network re-predicts the most uncertain points from the mask and backbone features
+# (PointRend), 28 -> 56 -> 112 -> 224. E12's `iterative_up` is a deconvolution stand-in for this.
+base: e12a_maskrcnn.yaml
+exp_id: E12p
+mask_head: point_refine
+notes: "Mask R-CNN + point-refinement head (#6 as described)"

@@ -1,17 +1,28 @@
-"""Build the audited curtain-wall pane test set (plan V7, S1′) from the verdict_ui decisions.
+"""Build an audited curtain-wall pane test set (plan V7, S1′ and S1″) from the verdict_ui decisions.
 
     python -m glass_crack_models.data.audit_panes --decisions docs/audit/cw_decisions.csv \
-        --redraws docs/audit/cw_redraws.json [--dry-run]
+        --redraws docs/audit/cw_redraws.json [--dry-run]                                  # curtainwall_test_v2
+    python -m glass_crack_models.data.audit_panes --decisions docs/audit/tzb_decisions.csv \
+        --redraws docs/audit/tzb_redraws.json --src "$DATA_ROOT/extras/curtainwall_tzb" \
+        --out "$DATA_ROOT/extras/curtainwall_tzb_v2" --drop-emptied                       # S1″
 
-Reads DATA_ROOT/extras/curtainwall_test/test and writes DATA_ROOT/extras/curtainwall_test_v2/test (test only,
-never trained on). Per outline, from the decisions CSV (label_audit_sheet.py instances_index.csv + `verdict`
+Reads <src>/test (default DATA_ROOT/extras/curtainwall_test) and writes <out>/test (default
+DATA_ROOT/extras/curtainwall_test_v2); test only, never trained on. Per outline, from the decisions CSV (label_audit_sheet.py instances_index.csv + `verdict`
 + `damage`):
   ok       kept
   delete   removed (collage strip, border outline, intact window)
   redraw   replaced by the polygon(s) saved by scripts/redraw_ui.py; without one the build stops (pending)
-A kept pane's class id is its damage type, so the pane metrics can report recall per type:
-  0 hole (glass missing)   1 shattered (cracked glass still in the frame)   2 both
-Every image is copied; one whose outlines were all deleted becomes an intact image.
+A kept pane's class id is its damage type, so the pane metrics can report recall per type (decision guide in
+docs/model_plan_V7.md S1″; one type per pane):
+  0 crack      all glass in the frame, individual crack lines you can trace
+  1 shattered  all glass in the frame, too many lines to trace (crazed, spiderweb, tempered-glass dice)
+  2 partial    some glass gone, cracked glass still covers part of the frame (S1′'s `both`)
+  3 hole       glass gone, at most a few shards left
+crack, shattered and partial are in scope for Elicc (IN_SCOPE in eval/panes.py); hole is reported only.
+Every image is copied; one whose outlines were all deleted becomes an intact image, or with --drop-emptied is
+left out of the set (S1″: in curtainwall_tzb a delete often meant "out of scope", e.g. holes in old buildings,
+not "no damage", so those images cannot count as intact; false alarms are measured on facade_intact instead).
+Images that had no outlines to begin with are always kept.
 """
 from __future__ import annotations
 
@@ -25,7 +36,8 @@ from glass_crack_models import paths
 from glass_crack_models.data.apply_audit import read_decisions, read_redraws, redraw_key
 from glass_crack_models.data.rasterize import image_paths, label_path_for
 
-DAMAGE_NAMES = ["hole", "shattered", "both"]
+DAMAGE_NAMES = ["crack", "shattered", "partial", "hole"]
+DAMAGE_ALIASES = {"both": "partial"}   # plan V7 S1′ tags
 
 
 def audited_lines(lines: list[str], rows: list[dict], redraws: dict[str, dict]) -> tuple[list[str], list[str]]:
@@ -40,6 +52,7 @@ def audited_lines(lines: list[str], rows: list[dict], redraws: dict[str, dict]) 
         if r["verdict"] == "delete":
             continue
         dmg = (r.get("damage") or "").strip().lower()
+        dmg = DAMAGE_ALIASES.get(dmg, dmg)
         if dmg not in DAMAGE_NAMES:
             raise ValueError(f"{r['image_id']} outline {i}: kept ({r['verdict']}) but damage is {dmg!r}")
         cls = str(DAMAGE_NAMES.index(dmg))
@@ -65,6 +78,8 @@ def main(argv=None) -> int:
     ap.add_argument("--redraws", type=Path, default=Path("docs/audit/cw_redraws.json"))
     ap.add_argument("--src", type=Path, default=None, help="Default DATA_ROOT/extras/curtainwall_test")
     ap.add_argument("--out", type=Path, default=None, help="Default DATA_ROOT/extras/curtainwall_test_v2")
+    ap.add_argument("--drop-emptied", action="store_true",
+                    help="leave out images whose outlines were all deleted instead of keeping them as intact")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     src = args.src or paths.data_root() / "extras/curtainwall_test"
@@ -81,6 +96,9 @@ def main(argv=None) -> int:
         if lines and not rows:
             raise ValueError(f"{img.name}: {len(lines)} outlines but no decisions")
         pending += wait
+        if lines and not kept and not wait and args.drop_emptied:
+            stats["dropped_emptied"] += 1
+            continue
         labels[img] = kept
         stats["images"] += 1
         stats["panes"] += len(kept)
@@ -90,7 +108,8 @@ def main(argv=None) -> int:
         raise ValueError(f"decisions for images not in {src}: {sorted(decisions)[:5]}")
     stats.update(Counter(f"verdict_{r['verdict']}" for rows in read_decisions(paths.resolve(args.decisions)).values()
                          for r in rows))
-    report = {"source": str(src), "decisions": str(args.decisions), "redraw_pending": pending, **stats}
+    report = {"source": str(src), "decisions": str(args.decisions), "drop_emptied": args.drop_emptied,
+              "redraw_pending": pending, **stats}
     print(json.dumps(report, indent=1))
     if pending:
         print(f"{len(pending)} redraws pending: run scripts/redraw_ui.py --decisions {args.decisions} --redraws {args.redraws}")
@@ -104,7 +123,7 @@ def main(argv=None) -> int:
         shutil.copy2(img, out / "test/images" / img.name)
         (out / "test/labels" / f"{img.stem}.txt").write_text("\n".join(kept) + ("\n" if kept else ""))
     (out / "data.yaml").write_text(
-        "# curtainwall_test_v2: audited curtainwall_test (plan V7 S1′), class = damage type; test only\n"
+        f"# {out.name}: audited {src.name} (plan V7), class = damage type; test only\n"
         f"train: test/images\nval: test/images\ntest: test/images\nnc: {len(DAMAGE_NAMES)}\nnames: {DAMAGE_NAMES}\n")
     (out / "audit_report.json").write_text(json.dumps(report, indent=1))
     print(f"wrote {out}")

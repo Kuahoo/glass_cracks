@@ -21,7 +21,8 @@ python -m glass_crack_models.train.train_yolo   --config e1_yolo_4class.yaml --s
 python -m glass_crack_models.train.train_yolo   --config e4_yolo_robust.yaml --seed 0   # E1 base + scale/appearance aug
 python -m glass_crack_models.train.train_semseg --config e3_unet_r34.yaml   --seed 0
 python -m glass_crack_models.train.train_rfdetr   --config e7_rfdetr_seg.yaml --seed 0      # Track C
-python -m glass_crack_models.train.train_maskrcnn --config e12_maskrcnn_iterup.yaml --seed 0  # Track D (#6 reproduction)
+python -m glass_crack_models.train.train_maskrcnn --config e12_maskrcnn_iterup.yaml --seed 0  # Track D (#6-style head)
+python -m glass_crack_models.train.train_maskrcnn --config e12p_maskrcnn_point.yaml --seed 0   # Track D (#6's point head, plan V7 R1′)
 
 # re-evaluate a checkpoint (add --reuse-cache to re-score saved predictions without a GPU)
 python -m glass_crack_models.eval.run_eval --checkpoint OUT_ROOT/runs/E2_s0/weights/best.pt --exp-id E2 --seed 0
