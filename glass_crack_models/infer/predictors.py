@@ -199,6 +199,11 @@ class RfDetrPredictor:
         self.mask_thr = mask_thr  # None = rfdetr's own 0.5 (plan V7 P2)
         # trust_checkpoint: local training artifacts we produced
         self.model = RFDETR.from_checkpoint(self.checkpoint, trust_checkpoint=True, device=self.device)
+        # E16 checkpoints carry point_refiner.* weights, which rfdetr's loader drops (plan V7 R2)
+        self.point_refine = False
+        if Path(self.checkpoint).is_file():
+            from glass_crack_models.train.rfdetr_point import install_from_checkpoint
+            self.point_refine = install_from_checkpoint(self.model, self.checkpoint)
         names = getattr(self.model, "class_names", None) or getattr(self.model, "names", None)
         if names is None:
             raise RuntimeError(f"RF-DETR checkpoint missing class names: {self.checkpoint}")

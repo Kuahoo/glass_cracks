@@ -189,7 +189,7 @@ Two precisions, two causes.
 
 If both P2 and F2 pass, E15 is scored with P2's mask threshold too before it becomes the reference. S4 (a pane classifier on detected crops) stays the fallback for façade false alarms.
 
-### R1′ — E12p: #6's mask head as the paper describes it (2026-11-30; code done, notebook §5)
+### R1′ — E12p: #6's mask head as the paper describes it (2026-11-30; done 2026-12-01: reproduced; fails the gate, stays a literature result)
 
 V6's E12 was a stand-in for #6's head, not a copy. #6 (§2.3, Fig. 5) up-samples the coarse mask 2× bilinearly, then **picks points and re-predicts each one with a small fully connected network**, from the up-sampled mask and backbone features, repeating until the final resolution. That is PointRend (Kirillov et al. 2020). E12 instead runs learned transposed convolutions over the whole mask and never goes back to the backbone. So V6's "E12 = #6 reproduced" overstated it.
 
@@ -199,6 +199,61 @@ V6's E12 was a stand-in for #6's head, not a copy. #6 (§2.3, Fig. 5) up-samples
 - **Only the head changes**: R50-FPN v2, 640 px, 26 epochs, as E12a/E12. #6 also used ResNet-101, about 1333 × 800 inputs and about 360 epochs; those are not copied, so E12a / E12 / E12p stay a clean head comparison.
 - **Read:** the head counts as reproduced if E12p beats E12a on pixel F1 by more than 1 SD (#6's claim). Also against E12, to see if the faithful head is worth more than the stand-in. Mask R-CNN is not expected to pass the E13 gate (E12 fired everywhere on panes); E12p is a literature check, not a candidate.
 - Cost: ≈ 3.5 GPU h (3 seeds; the point head adds a little to E12's ≈ 1 h per run).
+
+**Result (2026-12-01, merged test, frozen threshold, 3 seeds, mean ± SD):**
+
+| | Pixel P | Pixel R | Pixel F1 | Defect IoU | mIoU | Region F1 | Strict P | Strict R |
+|---|---|---|---|---|---|---|---|---|
+| E12a (stock head) | 0.544 ± 0.173 | 0.640 ± 0.012 | 0.579 ± 0.111 | 0.413 ± 0.108 | 0.703 ± 0.056 | 0.661 ± 0.025 | 0.367 ± 0.030 | 0.478 ± 0.071 |
+| E12 (deconvolution stand-in) | 0.663 ± 0.073 | 0.720 ± 0.018 | 0.688 ± 0.039 | 0.526 ± 0.045 | 0.760 ± 0.023 | 0.737 ± 0.025 | 0.500 ± 0.071 | 0.544 ± 0.029 |
+| **E12p (point refinement)** | **0.759 ± 0.014** | **0.776 ± 0.015** | **0.767 ± 0.010** | **0.622 ± 0.013** | **0.809 ± 0.006** | **0.804 ± 0.009** | **0.789 ± 0.062** | **0.668 ± 0.026** |
+| #6 as reported (own data) | 0.911 | 0.721 | 0.797 | – | 0.787 | – | – | – |
+| #6's own Mask R-CNN baseline | 0.724 | 0.577 | 0.642 | – | – | – | – | – |
+
+E12p: pixel P / R at ±3 px 0.859 / 0.857; predicted width 11.0 ± 0.7 px against 10.0 px GT.
+
+- **Reproduced.** E12p beats E12a on pixel F1 by 0.19, well above E12a's SD (0.111). Only the head differs, so #6's claim holds on our data.
+- **The faithful head beats the stand-in.** E12p is 0.08 F1 above E12 (≈ 2 SD of E12) and steadier across seeds (F1 SD 0.010, against 0.039 for E12 and 0.111 for E12a). V6's E12 under-sold #6.
+- **The gain is mostly precision.** Strict P rises 0.50 → 0.79 and pixel P 0.66 → 0.76 over E12, and the masks are about the GT width (11 vs 10 px). That is the thin-mask problem P2 attacks with a threshold, solved in the head instead.
+- **Close to #6.** Pixel F1 is 0.03 below #6's 0.797 and mIoU 0.022 above its 0.787, at R50, 640 px and 26 epochs instead of R101, about 1333 × 800 and about 360 epochs. Different data, so only a rough comparison, but well above #6's own Mask R-CNN baseline (0.642).
+- **Gate candidate after the result above:** the pre-registered read called E12p a literature check, not a candidate. The pixel numbers above made it worth gating against E13.
+
+**Gate vs E13 (2026-12-01, 3 seeds each, mean ± SD): rejected, every gated row fails.**
+
+| | E12p | E13 | |
+|---|---|---|---|
+| `curtainwall_tzb_v2` in-scope recall (target) | 0.280 ± 0.049 | 0.856 ± 0.019 | fail |
+| Merged recall @ P ≥ 0.85 (guard ≥ 0.85) | 0.777 ± 0.012 | 0.876 ± 0.011 | fail |
+| `curtainwall_v2` outside FP/100 | 81.2 ± 53.2 | 6.8 ± 0.7 | fail |
+| `curtainwall_tzb_v2` outside FP/100 | 33.9 ± 22.3 | 3.9 ± 1.0 | fail |
+| `facade_intact` outside FP/100 | 2525 ± 1002 | 279 ± 53 | fail |
+| `facade_intact` intact alarm (shown) | 0.975 ± 0.025 | 0.699 ± 0.006 | |
+| `curtainwall_tzb_v2` crack / partial / shattered / hole recall (shown) | 0.842 / 0.412 / 0.177 / 0.291 | 0.692 / 0.670 / 0.926 / 0.043 | |
+
+- **Better pixels on crack photos, worse on façades.** On the merged test the threshold-free numbers also favour E13 (PR area 0.784 vs 0.883), so E12p's paper-style gain is precision at one threshold on crack close-ups, not a better detector. On façades it fires everywhere, like E12: 9× E13's false alarms on intact façades, and an alarm on 97.5 % of them.
+- **Shattered panes are where it fails.** Shattered recall 0.177 against 0.926 on `curtainwall_tzb_v2`. An instance detector has to find a box per crack; a crazed pane is one big texture, not countable instances, and the boxes miss it. Mask R-CNN is the wrong shape of model for the dominant in-scope type (340 of 473 panes).
+- **The one thing it does better: individual cracks.** `curtainwall_tzb_v2` crack recall 0.842 ± 0.101 vs 0.692 ± 0.104 (≈ 1.5 SD of E13, on only 40 panes). This is the type E14 targets. Not a reason to adopt E12p; a hint that refining the most uncertain points against fine features helps thin lines, which could be tried on E13's own decoder later (E16 below).
+- **Verdict:** E12p reproduces #6's head and stays a literature result. E13 remains the reference. Mask R-CNN is closed for Elicc.
+
+### R2 — E16: point refinement on RF-DETR's mask head (planned 2026-12-04, code done 2026-12-04; only if P2 falls short)
+
+E12p showed what #6's head is good at (pixel precision, masks at GT width, single-crack recall 0.84 vs E13's 0.69) and what Mask R-CNN is bad at (shattered panes, façade false alarms). E16 keeps E13's detector, which handles shattered panes and façades, and swaps in only the refinement idea.
+
+**Why E13's masks are fat (read from rfdetr 1.12.1's source).** RF-DETR-Seg Large runs at 504 px. Each query's mask is a dot product of the query with backbone features up-sampled to a quarter of the input, so 126 × 126 cells (≈ 5 px of a 640 px tile each). Those features come from a ViT with 12 px patches, so a crack a few pixels wide is blurred over several cells before `PostProcess` scales the mask to the tile. rfdetr already trains its mask loss at uncertainty-sampled points (PointRend's sampling), but never re-predicts those points from finer features. That is the missing half of #6's head.
+
+- **What changes** (`train/rfdetr_point.py`): RF-DETR's segmentation head stays and gives each query its coarse 126 × 126 mask. A point refiner adds:
+  - a 3-layer conv stem on the input image (stride 2, 64 channels), because the backbone has no fine map;
+  - E12p's point MLP (3 × 256, coarse logit fed into every layer), reading the stem features, the image RGB and the query's coarse logit at each point.
+  - At inference, 2 rounds of 2× bilinear up-sampling (126 → 252 → 504, the input size), each re-predicting the 4,096 most uncertain cells of every query. `PostProcess` then scales to the tile as before.
+  - Detection, matching, the classes and the data stay E13's.
+- **Training:** E13's losses unchanged, plus `loss_mask_point_ce` and `loss_mask_point_dice` on the final decoder layer's matched queries. They use the same point count and sampling as rfdetr's own mask loss (3× oversampled, 75 % most uncertain) against full-resolution GT, with rfdetr's mask loss weights (5, 5).
+- **Start: COCO, E13's full recipe (50 epochs), not E13's checkpoint.** Only the head differs, as for E12a → E12p, and E16 does not get 70 epochs against E13's 50.
+- **Hook:** no rfdetr edits; pinned to rfdetr 1.12.1, whose internals it relies on. `mask_head: point_refine` swaps rfdetr's built `LWDETR` and `SetCriterion` to subclasses while `RFDETR.train` runs, as E12p swaps torchvision's `RoIHeads`. The refiner's weights are saved as `point_refiner.*`. rfdetr's own loader drops them ("loaded only partially" warning, expected), and `RfDetrPredictor` adds them back. E7/E13 checkpoints have none and score as before.
+- **Tests** (`glass_crack_models/tests/test_rfdetr_point.py`, CPU, Seg Nano at random init): the new losses reach the refiner and only on the final layer, eval masks come out 4× finer, only uncertain cells change, and checkpoint weights round-trip. Also an end-to-end CPU run: one epoch of `RFDETR.train` (EMA, validation, checkpoints), then `RfDetrPredictor` on the checkpoint. Not yet run on GPU: notebook §6a's smoke run does that.
+- **Run only if P2 is not adopted, or is adopted but pixel P stays below 0.85** (E12p 0.76, #6 0.91).
+- **Read and adopt (precision step, §2):** adopt if merged pixel F1 rises by more than E13's SD and no gated row falls by more than E13's SD. Shown, not gated: `curtainwall_tzb_v2` crack recall (40 panes, too few to gate; the E12p hint), pixel P ±3 px, predicted mask width.
+- **Risk:** finer masks can split a faint broken pane into specks below `MIN_REGION_PX`; tzb_v2 in-scope recall is the row to watch, as in P2. Scoring is slower (4× finer masks for every query).
+- Cost: ≈ 8–9 GPU h (3 seeds at about E13's ≈ 2.7 h each, plus the point head) plus scoring.
 
 ### S4 — Two-stage pane-then-crack (only if S2 does not raise `curtainwall_tzb_v2` in-scope recall)
 
@@ -216,9 +271,10 @@ Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then
 | — | Pixel tolerance + mask width in the paper-style table | eval only | E7, E13 | P1 |
 | `E13_M<p>` | E13 with masks cut at probability p (0.6/0.7/0.8, picked on valid) | 3 (inference) | E13 | P2 |
 | E15 | E13 + 250 intact-façade tiles (other buildings) as hard negatives | 3 | E13 | F2 |
-| E12p | E12a + #6's point-refinement head (PointRend, 28 → 224) | 3 | E12a, E12 | R1′ |
+| E12p | E12a + #6's point-refinement head (PointRend, 28 → 224); reproduced, pixel F1 0.767 ± 0.010; gate: rejected (tzb_v2 in-scope 0.280 vs 0.856) | 3 | E12a, E12; gate vs E13 | R1′ |
+| E16 | E13 recipe + #6's point refinement on RF-DETR's mask head (126 → 504); only if P2 falls short | 3 | E13 | R2 |
 
-**Budget:** S1′ done. S3 built; ≈ 1 h of re-scoring (notebook §2, also gives P1). P2 ≈ 1.5 GPU h. E15 ≈ 8 GPU h, only if S3 shows the need. E12p ≈ 3.5 GPU h. E14 ≈ 1 day of code (paste script), plus ≈ 9 h of GPU (3 runs).
+**Budget:** S1′ done. S3 built; ≈ 1 h of re-scoring (notebook §2, also gives P1). P2 ≈ 1.5 GPU h. E15 ≈ 8 GPU h, only if S3 shows the need. E12p ≈ 3.5 GPU h. E14 ≈ 1 day of code (paste script), plus ≈ 9 h of GPU (3 runs). E16 (code done) ≈ 8–9 GPU h, only if P2 falls short.
 
 ## 5. Carried over, not planned
 

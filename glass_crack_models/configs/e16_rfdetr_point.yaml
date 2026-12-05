@@ -1,0 +1,7 @@
+# E16 (plan V7 R2): E13 with #6's point refinement on RF-DETR's mask head (train/rfdetr_point.py).
+# Same data, schedule and COCO start as E13, so only the mask head differs (as E12a -> E12p).
+# Run only if P2 (mask threshold) is not adopted, or pixel P stays below 0.85 after it.
+base: e13_rfdetr_facade.yaml
+exp_id: E16
+mask_head: point_refine
+notes: "E13 + point-refinement mask head (PointRend on RF-DETR's coarse masks)"

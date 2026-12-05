@@ -15,6 +15,7 @@ Optional config keys (plan V5, Workstream 1; names as in train_yolo):
   subsample:          cap on train images, evenly spaced (CUBIT has 58,844 tiles)
   pretrain_weights:   checkpoint to start from instead of COCO (``${OUT_ROOT}/runs/E9pre_s0/checkpoint_best_total.pth``);
                       RF-DETR resizes the class head to the dataset's class count
+  mask_head:          point_refine (plan V7 R2, E16): add #6's point refinement to the mask head (train/rfdetr_point.py)
   eval:               false to skip run_eval (pretraining runs, whose classes differ from the glass set)
   checkpoint_interval: epochs between 570 MB archive checkpoints (default: one, at the end); last.ckpt is kept every epoch
   labels:             glass-core label version (E8: v2 = audited copy); sets GLASS_LABELS for training and scoring
@@ -30,6 +31,7 @@ import json
 import shutil
 import zipfile
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 
 import yaml
@@ -51,6 +53,16 @@ def variant_class(name: str):
     if key not in VARIANTS:
         raise KeyError(f"unknown RF-DETR variant {name!r}; choose from {sorted(VARIANTS)}")
     return getattr(rfdetr, VARIANTS[key])
+
+
+def mask_head_context(mask_head: str):
+    """Context under which RFDETR.train builds the chosen mask head (stock: rfdetr's own)."""
+    if mask_head == "stock":
+        return nullcontext()
+    if mask_head == "point_refine":
+        from glass_crack_models.train.rfdetr_point import point_refine_training
+        return point_refine_training()
+    raise KeyError(f"unknown RF-DETR mask_head {mask_head!r}; choose stock or point_refine")
 
 
 def shift_labels(text: str, offset: int) -> str:
@@ -137,7 +149,8 @@ def main(argv=None):
             build_dataset(cfg, run_dir / "dataset", args.smoke)
             (run_dir / "experiment.json").write_text(json.dumps({**cfg, "track": "C"}, indent=1, default=str))
         model_kw = {"pretrain_weights": str(paths.resolve(cfg["pretrain_weights"]))} if cfg.get("pretrain_weights") else {}
-        variant_class(variant)(**model_kw).train(dataset_dir=str(run_dir / "dataset"), **train_kw)
+        with mask_head_context(cfg.get("mask_head", "stock")):
+            variant_class(variant)(**model_kw).train(dataset_dir=str(run_dir / "dataset"), **train_kw)
         done.write_text(json.dumps({"epochs": train_kw["epochs"], "checkpoint": prefer_rfdetr_checkpoint(run_dir).name}))
 
     run.evaluate(prefer_rfdetr_checkpoint(run_dir), f"rfdetr-seg-{variant}", pretrain="coco")
