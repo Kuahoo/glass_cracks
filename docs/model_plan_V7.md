@@ -181,6 +181,21 @@ Two precisions, two causes.
 
 **P2 — thinner masks, inference only (code done; notebook §3).** RF-DETR cuts each instance mask at probability 0.5 (logit 0, fixed inside rfdetr 1.12's `PostProcess`). `run_eval --mask-thr p` shifts the logits so the cut is at p (`infer/predictors.rfdetr_mask_threshold`, RF-DETR only). Sweep p ∈ {0.6, 0.7, 0.8} on E13 seed 0 **valid** (pick by valid pixel F1), then run the pick on 3 seeds over every set (`E13_M<p>`). **Adopt** as E13's inference setting if test pixel P rises by more than E13's SD and no gated row falls by more than E13's SD (`broken_glass` masks thin too, so tzb_v2 in-scope recall is the row to watch). Cost: ≈ 1.5 GPU hours.
 
+**Sweep and E13_M70 result.** Valid, E13 seed 0:
+
+| mask_thr | Pixel P | Pixel R | Pixel F1 | Pixel P ±3 px | Region F1 | Pred width | GT width |
+|---|---|---|---|---|---|---|---|
+| 0.5 (E13) | 0.692 | 0.852 | 0.764 | 0.746 | 0.840 | 16.39 | 13.02 |
+| 0.6 | 0.695 | 0.845 | 0.763 | 0.745 | 0.828 | 16.00 | 13.02 |
+| 0.7 | 0.688 | 0.835 | 0.754 | 0.734 | 0.820 | 15.57 | 13.02 |
+| **0.8** | **0.830** | 0.810 | **0.820** | **0.878** | 0.809 | 13.49 | 13.02 |
+
+The 3-seed run used 0.70, not the valid pick (0.80). E13_M70 is rejected: tzb_v2 in-scope recall +0.017 (within SD), `curtainwall_v2` outside FP/100 +0.9 against SD 0.7, and it was below 0.5 on every pixel column of the sweep.
+
+**P2′ — E13_M80, the valid pick: not adopted (scored 2026-12-01, read 2026-12-07; notebook §3c).** Merged test, 3 seeds: pixel F1 0.762 ± 0.009 vs E13 0.763 ± 0.014. Pixel P 0.754 → 0.782 and pixel R 0.773 → 0.742 cancel; region F1 0.852 → 0.837; masks 11.4 → 10.6 px (GT 10.0). On test E13's masks are only ≈ 1.4 px wider than the labels (≈ 3.4 px on valid), so cutting higher trades recall for precision one for one. The sweep misled because it used seed 0 alone, the seed with the lowest valid pixel F1 (0.764 vs 0.843 / 0.835); 0.80 lowers seed 2's valid pixel F1 (0.835 → 0.757). **P2 closed:** the mask cut is not a pixel-F1 lever for E13. Future sweeps pick on the 3-seed valid mean.
+
+The paper-style table printed empty in notebook §2, §3 and §6 because the `sed` range stopped at the blank line after the heading; fixed with an `awk` extractor.
+
 **F2 — intact façades as hard negatives: E15 (code done; notebook §4).**
 - `facade_intact` is now split **by building**: photos are grouped by their Commons title with dates, counters and photo ids removed, and titles that share their first three words or more than half their words are joined (union-find); whole groups go to `train/` with a fixed hash (35%). 441 → **265 test** (242 groups, the gated guard) and **176 train** (134 groups). Over-merging neighbours is the safe direction; a same-building pair the titles miss would leak, and make E15 look better on the test than it is. User-gathered photos have no title and are their own group.
 - `extra_data` gains `negatives: true`: a set whose labels are all empty joins train without adding a class (it refuses a labelled image).
@@ -255,9 +270,40 @@ E12p showed what #6's head is good at (pixel precision, masks at GT width, singl
 - **Risk:** finer masks can split a faint broken pane into specks below `MIN_REGION_PX`; tzb_v2 in-scope recall is the row to watch, as in P2. Scoring is slower (4× finer masks for every query).
 - Cost: ≈ 8–9 GPU h (3 seeds at about E13's ≈ 2.7 h each, plus the point head) plus scoring.
 
+**General gate vs E13 (3 seeds): rejected**, tzb_v2 in-scope recall −0.021 against SD 0.019 (≈ 1.1 SD); the FP guards and merged R@P≥0.85 hold; tzb_v2 crack recall −0.025, AGDD crack recall +0.138 (shown). 
+
+**Own rule (pixel F1), read 2026-12-07 from `results.csv` (notebook §6c), merged test, 3 seeds:**
+
+| | Pixel P | Pixel R | Pixel F1 | mIoU | Region F1 |
+|---|---|---|---|---|---|
+| E13 | 0.754 ± 0.005 | 0.773 ± 0.029 | 0.763 ± 0.014 | 0.807 ± 0.009 | 0.852 ± 0.032 |
+| E16 | 0.786 ± 0.032 | 0.787 ± 0.004 | 0.787 ± 0.015 | 0.823 ± 0.010 | 0.853 ± 0.026 |
+| E15 (no refiner) | 0.782 ± 0.025 | 0.793 ± 0.020 | 0.787 ± 0.015 | 0.823 ± 0.010 | 0.847 ± 0.016 |
+
+- E16 passes its pixel rule (+0.024 against SD 0.014) but still fails tzb_v2 in-scope recall by ≈ 1.1 SD.
+- **The gain is not attributable to the refiner yet.** E15 has no refiner and gains exactly as much. The environment is not the cause: TIDE pins (`rfdetr[train]==1.12.1`, torch 2.5.1) are unchanged since V5, and the stock training path of `train_rfdetr.py` is unchanged between E13 and E15/E16. So either two different changes happen to give the same +0.024, or E13's three runs were a low draw (GPU training is not bit-reproducible even at a fixed seed). Next, if pixel F1 matters for the decision: retrain E13 seed 0 once (≈ 2.7 GPU h) to see how far a rerun moves its pixel F1.
+
 ### S4 — Two-stage pane-then-crack (only if S2 does not raise `curtainwall_tzb_v2` in-scope recall)
 
 Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then classify or segment each pane crop at full resolution. This needs a pane detector, and our sets label broken panes only, so it is the most expensive step. Plan it only if S2 fails.
+
+### S5 — Crack-specialist routing on cached maps (planned 2026-12-07; code done; notebook §6d)
+
+No model is best at both damage types on `curtainwall_tzb_v2` (3 seeds):
+
+| | crack (40 panes) | shattered (340) | `facade_intact` FP/100 |
+|---|---|---|---|
+| E15 | 0.567 | 0.892 | 8.1 |
+| E7 | 0.900 | 0.105 | 453 |
+| E12p (#6's head) | 0.842 | 0.177 | 2,525 |
+
+- **Idea:** keep E15's output as is and let a crack specialist (E7 or E12p, neither has `broken_glass`) add regions. Run both over the whole image and merge, and the specialist's façade false alarms come back, so each specialist region (at its own frozen threshold) is kept only if E15's raw score somewhere inside it reaches a gate g. Kept pixels are lifted to at least E15's threshold; E15's own scores are never lowered, so with no specialist the result is exactly E15.
+- **Code:** `eval/route_panes.py` (tests in `tests/test_route_panes.py`). Reads the cached score maps of both runs (seeds paired), no GPU. The pane caches hold one map per model (E15: crack + scratch + `broken_glass`; E7/E12p: crack + scratch), so this is "E15 plus extra crack regions", not a per-class swap.
+- **Pre-registered:** primary g = 0.05; g ∈ {0, 0.01, 0.2} shown as sensitivity only (the pane sets are external and never used to pick).
+- **Adopt** if tzb_v2 in-scope recall rises by more than E15's SD (0.015) and `facade_intact` FP/100 and both curtain-wall outside FP/100 stay within E15's SD. Shown, not gated: tzb_v2 crack recall (40 panes, about ±0.1), merged-test region and pixel F1.
+- **Expected limit:** plan V7 S2 found 72% of E13's missed panes score below 0.05 inside the pane. If E15 behaves alike, g = 0.05 lets few new panes through, and g = 0 brings back the false alarms. The sensitivity rows show where that trade-off lands.
+- **Checked locally (2026-12-07):** E7_s0 alone reproduces its `results.csv` row on merged test (region F1 0.861, pixel F1 0.776).
+- Cost: ≈ 20 min CPU on TIDE. If it passes, deployment runs two models per image.
 
 ## 4. Experiment register
 
@@ -269,10 +315,12 @@ Literature #59 (not #9, whose DOI was not found in V6): detect panes first, then
 | E14 | E13 + shattered panes pasted into intact façades | 3 | E13 | S2 |
 | — | `curtainwall_tzb_v2`: tzb panes tagged hole / shattered / both, bad outlines removed | eval only | E7, E13 | S1″ |
 | — | Pixel tolerance + mask width in the paper-style table | eval only | E7, E13 | P1 |
-| `E13_M<p>` | E13 with masks cut at probability p (0.6/0.7/0.8, picked on valid) | 3 (inference) | E13 | P2 |
+| `E13_M<p>` | E13 with masks cut at probability p (0.6/0.7/0.8, picked on valid); M70 rejected | 3 (inference) | E13 | P2 |
+| `E13_M80` | E13 with masks cut at 0.80, the seed-0 valid pick; test pixel F1 0.762 vs 0.763, not adopted | 3 (inference) | E13 | P2′ |
 | E15 | E13 + 250 intact-façade tiles (other buildings) as hard negatives | 3 | E13 | F2 |
 | E12p | E12a + #6's point-refinement head (PointRend, 28 → 224); reproduced, pixel F1 0.767 ± 0.010; gate: rejected (tzb_v2 in-scope 0.280 vs 0.856) | 3 | E12a, E12; gate vs E13 | R1′ |
 | E16 | E13 recipe + #6's point refinement on RF-DETR's mask head (126 → 504); only if P2 falls short | 3 | E13 | R2 |
+| `E15+E7`, `E15+E12p` | E15 plus a crack specialist's regions where E15's score reaches g (cached maps, primary g = 0.05) | 3 (CPU) | E15 | S5 |
 
 **Budget:** S1′ done. S3 built; ≈ 1 h of re-scoring (notebook §2, also gives P1). P2 ≈ 1.5 GPU h. E15 ≈ 8 GPU h, only if S3 shows the need. E12p ≈ 3.5 GPU h. E14 ≈ 1 day of code (paste script), plus ≈ 9 h of GPU (3 runs). E16 (code done) ≈ 8–9 GPU h, only if P2 falls short.
 
